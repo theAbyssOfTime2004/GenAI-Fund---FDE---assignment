@@ -1,7 +1,7 @@
 """Persistent discovery data. Sending tables will arrive in a later migration."""
 from datetime import datetime, timezone
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -69,4 +69,25 @@ class DiscoveryRun(Base):
     summary: Mapped[str] = mapped_column(Text, default='')
     resources_read: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Draft(Base):
+    __tablename__ = 'drafts'
+    __table_args__ = (
+        ForeignKeyConstraint(['campaign_id', 'candidate_id'],
+                             ['campaign_candidates.campaign_id', 'campaign_candidates.candidate_id']),
+        UniqueConstraint('campaign_id', 'candidate_id', 'revision', name='uq_draft_revision'),
+        CheckConstraint("status IN ('draft', 'approved', 'rejected', 'superseded')", name='draft_status'),
+        Index('uq_current_draft', 'campaign_id', 'candidate_id', unique=True,
+              sqlite_where=text("status != 'superseded'")),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(Integer)
+    candidate_id: Mapped[str] = mapped_column(String(30))
+    revision: Mapped[int] = mapped_column(Integer)
+    body: Mapped[str] = mapped_column(Text)
+    evidence_snapshot: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default='draft')
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

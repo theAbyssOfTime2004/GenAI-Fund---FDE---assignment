@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import json
 import secrets
 
 from fastapi import FastAPI, HTTPException, Request
@@ -13,7 +14,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from app.config import ROOT, load_settings
 from app.database import make_engine, migrate, session_factory
 from app.discovery import normalize_source, save_results
-from app.models import Campaign, CampaignCandidate, Candidate, DiscoveryRun, Evidence
+from app.drafting import DraftConflict, decide_draft, save_draft
+from app.models import Campaign, CampaignCandidate, Candidate, DiscoveryRun, Draft, Evidence
 from app.x_client import XApiError, XClient
 
 
@@ -164,6 +166,53 @@ def create_app(settings=None, x_client=None):
             if not candidate:
                 raise HTTPException(404, 'Candidate not found in this campaign.')
             candidate.review_state = state
+            if state != 'shortlisted':
+                db.execute(update(Draft).where(Draft.campaign_id == campaign_id,
+                    Draft.candidate_id == candidate_id, Draft.status == 'approved')
+                    .values(status='draft', decided_at=None))
         return RedirectResponse(f'/campaigns/{campaign_id}', status_code=303)
+
+    def draft_candidate(db, campaign_id, candidate_id):
+        link = db.get(CampaignCandidate, (campaign_id, candidate_id))
+        if not link:
+            raise HTTPException(404, 'Candidate not found in this campaign.')
+        return link
+
+    @app.get('/campaigns/{campaign_id}/candidates/{candidate_id}/draft')
+    def draft_detail(request: Request, campaign_id: int, candidate_id: str):
+        with sessions() as db:
+            link = draft_candidate(db, campaign_id, candidate_id)
+            campaign = db.get(Campaign, campaign_id)
+            candidate = link.candidate
+            evidence = db.scalars(select(Evidence).where(Evidence.campaign_id == campaign_id,
+                Evidence.candidate_id == candidate_id).order_by(Evidence.id)).all()
+            history = db.scalars(select(Draft).where(Draft.campaign_id == campaign_id,
+                Draft.candidate_id == candidate_id).order_by(Draft.revision.desc())).all()
+            current = next((draft for draft in history if draft.status != 'superseded'), None)
+            sources = json.loads(current.evidence_snapshot) if current else []
+        return render(request, 'draft.html', {'campaign': campaign, 'candidate': candidate,
+            'link': link, 'evidence': evidence, 'draft': current, 'history': history, 'sources': sources})
+
+    @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/draft')
+    async def draft_action(request: Request, campaign_id: int, candidate_id: str):
+        form = await checked_form(request)
+        try:
+            draft_id = int(str(form.get('draft_id', '0')))
+            with sessions.begin() as db:
+                link = draft_candidate(db, campaign_id, candidate_id)
+                if link.review_state != 'shortlisted':
+                    raise HTTPException(409, 'Shortlist this candidate before drafting or reviewing a message.')
+                action = str(form.get('action', ''))
+                if action == 'save':
+                    save_draft(db, campaign_id, candidate_id, str(form.get('body', '')), draft_id)
+                elif action in ('approved', 'rejected'):
+                    decide_draft(db, campaign_id, candidate_id, draft_id, action)
+                else:
+                    raise ValueError('Invalid draft action.')
+        except (DraftConflict, IntegrityError):
+            raise HTTPException(409, 'Draft changed or was already reviewed. Reload before continuing.') from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return RedirectResponse(f'/campaigns/{campaign_id}/candidates/{candidate_id}/draft', status_code=303)
 
     return app

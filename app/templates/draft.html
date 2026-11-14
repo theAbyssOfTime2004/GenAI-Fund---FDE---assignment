@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Message for @{{ candidate.username }}{% endblock %}
+{% block content %}
+<a class="back" href="/campaigns/{{ campaign.id }}">Back to campaign</a>
+<h1>Message for @{{ candidate.username }}</h1>
+<p class="lead">{{ campaign.name }} · {{ campaign.segment }}</p>
+<p class="notice">Compose a message using the sources below. Approval applies to the saved revision. Editing creates a new revision requiring approval. Recipient consent and sending will be handled separately.</p>
+{% if link.review_state != 'shortlisted' %}<p class="notice error">Shortlist this candidate to compose or review a message.</p>{% endif %}
+<section class="panel"><h2>Public evidence</h2><p>{{ candidate.bio }}</p>
+{% for item in evidence %}<blockquote>{{ item.text }}</blockquote><a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">Source post</a>{% else %}<p>No supporting posts. Collect evidence before drafting.</p>{% endfor %}
+</section>
+<section class="panel"><h2>{% if draft %}Revision {{ draft.revision }} · {{ draft.status }}{% else %}New draft{% endif %}</h2>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft_id" value="{{ draft.id if draft else 0 }}">
+<label for="body">Message (up to 2000 characters)</label><textarea id="body" name="body" rows="8" maxlength="2000" required>{{ draft.body if draft else '' }}</textarea>
+<button class="button" type="submit" name="action" value="save" {% if link.review_state != 'shortlisted' or not evidence %}disabled{% endif %}>Save revision</button></form>
+{% if draft and draft.status == 'draft' and link.review_state == 'shortlisted' %}
+<details><summary>Review saved revision {{ draft.revision }}</summary><blockquote>{{ draft.body }}</blockquote><p>These actions review the saved text above. Save any edits first.</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft_id" value="{{ draft.id }}"><div class="actions"><button class="button" name="action" value="approved">Approve saved revision</button><button class="button secondary" name="action" value="rejected">Reject saved revision</button></div></form></details>{% endif %}
+{% if sources %}<details><summary>Evidence saved with this revision</summary>{% for source in sources %}<blockquote>{{ source.text }}</blockquote><a href="{{ source.url }}" target="_blank" rel="noopener noreferrer">Source post {{ source.post_id }}</a>{% endfor %}</details>{% endif %}
+</section>
+{% if history %}<section class="panel"><h2>Revision history</h2>{% for item in history %}<details><summary>Revision {{ item.revision }} · {{ item.status }} · {{ item.created_at.strftime('%d %b %H:%M') }} UTC</summary><blockquote>{{ item.body }}</blockquote>{% if item.decided_at %}<p>Review recorded: {{ item.decided_at.strftime('%d %b %H:%M') }} UTC</p>{% endif %}</details>{% endfor %}</section>{% endif %}
+{% endblock %}

@@ -1,0 +1,49 @@
+"""Draft revisions use optimistic concurrency; approvals apply to one saved body."""
+import json
+
+from sqlalchemy import select, update
+
+from app.models import Draft, Evidence, utcnow
+
+
+class DraftConflict(ValueError):
+    pass
+
+
+def save_draft(db, campaign_id, candidate_id, body, previous_id):
+    body = body.strip()
+    if not 1 <= len(body) <= 2000:
+        raise ValueError('Message must contain 1–2000 characters.')
+    current = db.scalar(select(Draft).where(Draft.campaign_id == campaign_id,
+        Draft.candidate_id == candidate_id, Draft.status != 'superseded'))
+    if (current.id if current else 0) != previous_id:
+        raise DraftConflict('This draft changed in another tab. Reload before editing.')
+    if current and current.body == body:
+        return current
+    evidence = db.scalars(select(Evidence).where(Evidence.campaign_id == campaign_id,
+        Evidence.candidate_id == candidate_id).order_by(Evidence.id)).all()
+    if not evidence:
+        raise ValueError('Collect supporting post evidence before drafting.')
+    revision = current.revision + 1 if current else 1
+    if current:
+        result = db.execute(update(Draft).where(Draft.id == current.id,
+            Draft.status != 'superseded').values(status='superseded'))
+        if result.rowcount != 1:
+            raise DraftConflict('This draft changed. Reload before editing.')
+    draft = Draft(campaign_id=campaign_id, candidate_id=candidate_id, revision=revision,
+        body=body, status='draft', evidence_snapshot=json.dumps([
+            {'post_id': item.post_id, 'url': item.url, 'text': item.text,
+             'posted_at': item.posted_at} for item in evidence], ensure_ascii=False))
+    db.add(draft)
+    db.flush()
+    return draft
+
+
+def decide_draft(db, campaign_id, candidate_id, draft_id, decision):
+    if decision not in ('approved', 'rejected'):
+        raise ValueError('Invalid draft decision.')
+    result = db.execute(update(Draft).where(Draft.id == draft_id,
+        Draft.campaign_id == campaign_id, Draft.candidate_id == candidate_id,
+        Draft.status == 'draft').values(status=decision, decided_at=utcnow()))
+    if result.rowcount != 1:
+        raise DraftConflict('Only the current undecided revision can be reviewed. Reload the page.')
