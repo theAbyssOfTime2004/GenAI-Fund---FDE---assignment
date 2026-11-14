@@ -1,0 +1,59 @@
+"""Local configuration; loading configuration never makes network requests."""
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+import secrets
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@dataclass(frozen=True)
+class Settings:
+    root: Path
+    data_dir: Path
+    database_url: str
+    client_id: str = field(repr=False)
+    client_secret: str = field(repr=False)
+    redirect_uri: str
+
+    @property
+    def token_path(self) -> Path:
+        return self.data_dir / 'tokens.json'
+
+    @property
+    def oauth_configured(self) -> bool:
+        return bool(self.client_id and self.client_secret)
+
+    def session_secret(self) -> str:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        path = self.data_dir / 'web_session_secret'
+        try:
+            with path.open('x', encoding='utf-8') as stream:
+                stream.write(secrets.token_urlsafe(48))
+        except FileExistsError:
+            pass
+        return path.read_text(encoding='utf-8')
+
+
+def load_settings(root: Path = ROOT) -> Settings:
+    values = {}
+    env = root / '.env'
+    if env.exists():
+        for line in env.read_text(encoding='utf-8-sig').splitlines():
+            line = line.strip()
+            if not line or line.startswith('#'):
+                continue
+            if '=' not in line:
+                raise ValueError('Invalid .env line: expected KEY=value.')
+            key, value = line.split('=', 1)
+            values[key.strip()] = value.strip().strip('"').strip("'")
+    values.update(os.environ)
+    data_dir = Path(values.get('APP_DATA_DIR', str(root / '.local')))
+    if not data_dir.is_absolute():
+        data_dir = root / data_dir
+    return Settings(
+        root=root, data_dir=data_dir,
+        database_url='sqlite:///' + (data_dir / 'outreach.sqlite3').as_posix(),
+        client_id=values.get('X_CLIENT_ID', ''), client_secret=values.get('X_CLIENT_SECRET', ''),
+        redirect_uri=values.get('X_REDIRECT_URI', 'http://127.0.0.1:3000/auth/x/callback'),
+    )

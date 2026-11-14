@@ -1,0 +1,72 @@
+"""Persistent discovery data. Sending tables will arrive in a later migration."""
+from datetime import datetime, timezone
+
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Campaign(Base):
+    __tablename__ = 'campaigns'
+    __table_args__ = (CheckConstraint("source_type IN ('topic', 'seeds')", name='campaign_source_type'),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100))
+    segment: Mapped[str] = mapped_column(Text)
+    source_type: Mapped[str] = mapped_column(String(20))
+    source_value: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Candidate(Base):
+    __tablename__ = 'candidates'
+    id: Mapped[str] = mapped_column(String(30), primary_key=True)  # X user ID
+    username: Mapped[str] = mapped_column(String(30))
+    name: Mapped[str] = mapped_column(String(200))
+    bio: Mapped[str] = mapped_column(Text, default='')
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CampaignCandidate(Base):
+    __tablename__ = 'campaign_candidates'
+    __table_args__ = (CheckConstraint("review_state IN ('unreviewed', 'shortlisted', 'dismissed')", name='candidate_review_state'),)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey('campaigns.id'), primary_key=True)
+    candidate_id: Mapped[str] = mapped_column(ForeignKey('candidates.id'), primary_key=True)
+    assessment: Mapped[str] = mapped_column(String(40))
+    reason: Mapped[str] = mapped_column(Text)
+    review_state: Mapped[str] = mapped_column(String(20), default='unreviewed')
+    candidate: Mapped[Candidate] = relationship()
+
+
+class Evidence(Base):
+    __tablename__ = 'evidence'
+    __table_args__ = (UniqueConstraint('campaign_id', 'candidate_id', 'post_id', name='uq_campaign_post'),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey('campaigns.id'))
+    candidate_id: Mapped[str] = mapped_column(ForeignKey('candidates.id'))
+    post_id: Mapped[str] = mapped_column(String(30))
+    text: Mapped[str] = mapped_column(Text)
+    posted_at: Mapped[str] = mapped_column(String(40), default='')
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    @property
+    def url(self):
+        return f'https://x.com/i/status/{self.post_id}'
+
+
+class DiscoveryRun(Base):
+    __tablename__ = 'discovery_runs'
+    __table_args__ = (Index('uq_running_discovery', 'campaign_id', unique=True, sqlite_where=text("status = 'running'")),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey('campaigns.id'))
+    status: Mapped[str] = mapped_column(String(20))
+    summary: Mapped[str] = mapped_column(Text, default='')
+    resources_read: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
