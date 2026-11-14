@@ -6,3 +6,4 @@ alembic>=1.14,<2
 python-multipart>=0.0.20,<0.1
 itsdangerous>=2.2,<3
 httpx>=0.28,<0.29
+langgraph>=1.2.22,<2

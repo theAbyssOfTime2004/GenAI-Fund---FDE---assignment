@@ -15,11 +15,13 @@ from app.config import ROOT, load_settings
 from app.database import make_engine, migrate, session_factory
 from app.discovery import normalize_source, save_results
 from app.drafting import DraftConflict, decide_draft, save_draft
-from app.models import Campaign, CampaignCandidate, Candidate, DiscoveryRun, Draft, Evidence
+from app.generation import generate_draft
+from app.llm import LLMClient
+from app.models import Campaign, CampaignCandidate, Candidate, DiscoveryRun, Draft, Evidence, GenerationRun
 from app.x_client import XApiError, XClient
 
 
-def create_app(settings=None, x_client=None):
+def create_app(settings=None, x_client=None, llm_client=None):
     settings = settings or load_settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     engine = make_engine(settings)
@@ -29,6 +31,8 @@ def create_app(settings=None, x_client=None):
     async def lifespan(app):
         migrate(engine)
         with sessions.begin() as db:
+            db.execute(update(GenerationRun).where(GenerationRun.status == 'running').values(
+                status='interrupted', summary='App stopped during AI generation. Usage may have been billed; no automatic retry was made.'))
             db.execute(update(DiscoveryRun).where(DiscoveryRun.status == 'running').values(
                 status='interrupted', summary='App stopped during discovery. Some API reads may have been billed; retry only deliberately.'))
         yield
@@ -38,6 +42,7 @@ def create_app(settings=None, x_client=None):
     app.state.settings = settings
     app.state.sessions = sessions
     app.state.x_client = x_client or XClient(settings)
+    app.state.llm_client = llm_client or LLMClient(settings)
     app.add_middleware(SessionMiddleware, secret_key=settings.session_secret(), same_site='strict',
                        session_cookie='outreach_session')
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost', 'testserver'])
@@ -77,7 +82,8 @@ def create_app(settings=None, x_client=None):
     @app.get('/settings')
     def connection_settings(request: Request):
         return render(request, 'settings.html', {'oauth_configured': settings.oauth_configured,
-            'token_saved': settings.token_path.is_file()})
+            'token_saved': settings.token_path.is_file(), 'llm_configured': settings.llm_configured,
+            'llm_model': settings.llm_model})
 
     @app.get('/campaigns/new')
     def new_campaign(request: Request):
@@ -190,8 +196,31 @@ def create_app(settings=None, x_client=None):
                 Draft.candidate_id == candidate_id).order_by(Draft.revision.desc())).all()
             current = next((draft for draft in history if draft.status != 'superseded'), None)
             sources = json.loads(current.evidence_snapshot) if current else []
+            generations = db.scalars(select(GenerationRun).where(GenerationRun.campaign_id == campaign_id,
+                GenerationRun.candidate_id == candidate_id).order_by(GenerationRun.id.desc()).limit(10)).all()
+            for run in generations:
+                run.display_result = json.loads(run.result_snapshot) if run.result_snapshot else None
         return render(request, 'draft.html', {'campaign': campaign, 'candidate': candidate,
-            'link': link, 'evidence': evidence, 'draft': current, 'history': history, 'sources': sources})
+            'link': link, 'evidence': evidence, 'draft': current, 'history': history, 'sources': sources,
+            'generations': generations, 'llm_configured': settings.llm_configured, 'llm_model': settings.llm_model})
+
+    @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/generate')
+    async def generate_message(request: Request, campaign_id: int, candidate_id: str):
+        form = await checked_form(request)
+        if form.get('confirm_ai') != 'yes':
+            raise HTTPException(422, 'Confirm AI usage before generating a draft.')
+        if not settings.llm_configured:
+            raise HTTPException(422, 'Configure LLM_API_KEY and LLM_MODEL locally before AI drafting.')
+        try:
+            previous_id = int(str(form.get('draft_id', '0')))
+            from starlette.concurrency import run_in_threadpool
+            await run_in_threadpool(generate_draft, sessions, app.state.llm_client,
+                                   settings.llm_model, campaign_id, candidate_id, previous_id)
+        except DraftConflict as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return RedirectResponse(f'/campaigns/{campaign_id}/candidates/{candidate_id}/draft', status_code=303)
 
     @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/draft')
     async def draft_action(request: Request, campaign_id: int, candidate_id: str):

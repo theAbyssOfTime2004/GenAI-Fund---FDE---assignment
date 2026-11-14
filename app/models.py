@@ -91,3 +91,23 @@ class Draft(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+
+class GenerationRun(Base):
+    __tablename__ = 'generation_runs'
+    __table_args__ = (
+        ForeignKeyConstraint(['campaign_id', 'candidate_id'],
+                             ['campaign_candidates.campaign_id', 'campaign_candidates.candidate_id']),
+        Index('uq_running_generation', 'campaign_id', 'candidate_id', unique=True,
+              sqlite_where=text("status = 'running'")),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(Integer)
+    candidate_id: Mapped[str] = mapped_column(String(30))
+    status: Mapped[str] = mapped_column(String(20))
+    model: Mapped[str] = mapped_column(String(200))
+    summary: Mapped[str] = mapped_column(Text, default='')
+    input_snapshot: Mapped[str] = mapped_column(Text)
+    result_snapshot: Mapped[str] = mapped_column(Text, default='')
+    draft_id: Mapped[int | None] = mapped_column(ForeignKey('drafts.id'), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+

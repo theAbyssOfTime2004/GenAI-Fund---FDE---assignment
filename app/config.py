@@ -15,6 +15,13 @@ class Settings:
     client_id: str = field(repr=False)
     client_secret: str = field(repr=False)
     redirect_uri: str
+    llm_api_key: str = field(default='', repr=False)
+    llm_model: str = ''
+    llm_base_url: str = 'https://api.openai.com/v1'
+
+    @property
+    def llm_configured(self) -> bool:
+        return bool(self.llm_api_key and self.llm_model)
 
     @property
     def token_path(self) -> Path:
@@ -56,4 +63,6 @@ def load_settings(root: Path = ROOT) -> Settings:
         database_url='sqlite:///' + (data_dir / 'outreach.sqlite3').as_posix(),
         client_id=values.get('X_CLIENT_ID', ''), client_secret=values.get('X_CLIENT_SECRET', ''),
         redirect_uri=values.get('X_REDIRECT_URI', 'http://127.0.0.1:3000/auth/x/callback'),
+        llm_api_key=values.get('LLM_API_KEY', ''), llm_model=values.get('LLM_MODEL', ''),
+        llm_base_url=values.get('LLM_BASE_URL', 'https://api.openai.com/v1').rstrip('/'),
     )
