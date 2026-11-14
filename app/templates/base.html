@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Evidence-led AI and robotics outreach workspace for GenAI Fund.">
+  <title>{% block title %}Campaigns{% endblock %} · GenAI Fund</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='app.css') }}">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar"><a class="brand" href="/">G<span>GenAI Fund</span></a><span class="workspace">OUTREACH WORKSPACE <span class="tag">Local</span></span></header>
+  <div class="shell">
+    <aside class="sidebar">
+      <span class="eyebrow">WORKSPACE</span>
+      <a class="navlink active" href="/">Campaigns <span>↗</span></a>
+      <a class="navlink" href="/settings">Connection & setup</a>
+      <div class="sidebar-note"><strong>Start with the evidence.</strong><p>Find relevant people, understand their work, then start a thoughtful conversation.</p></div>
+    </aside>
+    <main id="main">{% block content %}{% endblock %}</main>
+  </div>
+  <footer>GenAI Fund · AI & robotics ecosystems in Southeast Asia</footer>
+</body>
+</html>

@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Connection & setup{% endblock %}
+{% block content %}
+<span class="eyebrow">WORKSPACE SETTINGS</span><h1>Connection & setup</h1><p class="lead">Keep account access and paid requests under your control.</p>
+<section class="panel"><h2>X account</h2><dl class="settings-list">
+<div><dt>OAuth app credentials</dt><dd>{{ 'Configured' if oauth_configured else 'Not configured' }}</dd></div>
+<div><dt>Local authorization token</dt><dd>{{ 'Saved — not verified in this web session' if token_saved else 'Not found' }}</dd></div>
+<div><dt>Chat keys</dt><dd>Locked — sending is not available in this web milestone</dd></div>
+</dl><p class="notice">The web app currently supports campaign creation and discovery. Message drafting, approval and Chat sending will be added next.</p></section>
+<section class="panel"><h2>Connect with the diagnostic CLI</h2><p>Stop this web server before running the command below; both use port 3000. Restart the web app after authorization.</p><pre>python x_probe.py connect</pre><p class="muted">Credentials stay in your local <code>.env</code>. Never paste tokens, secrets or your Chat passcode into a campaign.</p></section>
+{% endblock %}

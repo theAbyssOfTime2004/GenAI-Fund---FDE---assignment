@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}New campaign{% endblock %}
+{% block content %}
+<a class="back" href="/">← All campaigns</a><h1>A focused start.</h1><p class="lead">Define who you want to meet and where to look.</p>
+<form class="panel form-panel" method="post" action="/campaigns">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+{% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+<label for="name">Campaign name</label><input id="name" name="name" required maxlength="100" placeholder="Robotics builders in Southeast Asia" value="{{ values.get('name', '') }}">
+<label for="segment">Who are you looking for?</label><textarea id="segment" name="segment" required maxlength="1500" placeholder="Founders and researchers building robotics software, manipulation or embodied AI.">{{ values.get('segment', '') }}</textarea><p class="help">This describes your audience. Location and professional claims still need evidence.</p>
+<label for="source_type">Start with</label><select id="source_type" name="source_type"><option value="topic" {% if values.get('source_type') != 'seeds' %}selected{% endif %}>A topic or X search query</option><option value="seeds" {% if values.get('source_type') == 'seeds' %}selected{% endif %}>Seed accounts</option></select>
+<label for="source_value">Search query or seed handles</label><textarea id="source_value" name="source_value" required maxlength="512" placeholder='(robotics OR "embodied AI") -is:retweet -is:reply'>{{ values.get('source_value', '') }}</textarea><p class="help">For topic search, enter X query syntax. For seeds, enter up to 3 handles separated by commas or spaces. This first version examines seeds themselves; network expansion comes later.</p>
+<p class="notice">Creating a campaign is free. Discovery requires a separate action confirming API usage.</p>
+<div class="actions"><button class="button" type="submit">Create campaign →</button><a class="back" href="/">Cancel</a></div>
+</form>
+{% endblock %}
