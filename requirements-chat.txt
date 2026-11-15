@@ -1,0 +1,2 @@
+# Optional native SDK. The CLI's existing .local/sdk install is also supported.
+chatxdk==0.7.2

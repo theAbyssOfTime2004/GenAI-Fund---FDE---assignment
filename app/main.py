@@ -12,16 +12,18 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import ROOT, load_settings
+from app.chat import ChatError, ChatSessions, XChatBackend
 from app.database import make_engine, migrate, session_factory
 from app.discovery import normalize_source, save_results
 from app.drafting import DraftConflict, decide_draft, save_draft
 from app.generation import generate_draft
 from app.llm import LLMClient
-from app.models import Campaign, CampaignCandidate, Candidate, DiscoveryRun, Draft, Evidence, GenerationRun
+from app.models import Campaign, CampaignCandidate, Candidate, ContactPermission, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt
+from app.sending import SendBlocked, body_digest, record_permission, send_approved
 from app.x_client import XApiError, XClient
 
 
-def create_app(settings=None, x_client=None, llm_client=None):
+def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None):
     settings = settings or load_settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     engine = make_engine(settings)
@@ -35,23 +37,41 @@ def create_app(settings=None, x_client=None, llm_client=None):
                 status='interrupted', summary='App stopped during AI generation. Usage may have been billed; no automatic retry was made.'))
             db.execute(update(DiscoveryRun).where(DiscoveryRun.status == 'running').values(
                 status='interrupted', summary='App stopped during discovery. Some API reads may have been billed; retry only deliberately.'))
-        yield
-        engine.dispose()
+        try:
+            yield
+        finally:
+            chat_manager.lock()
+            engine.dispose()
 
     app = FastAPI(title='GenAI Fund Outreach', lifespan=lifespan)
     app.state.settings = settings
     app.state.sessions = sessions
     app.state.x_client = x_client or XClient(settings)
     app.state.llm_client = llm_client or LLMClient(settings)
+    chat_manager = chat_sessions or ChatSessions(lambda pin: XChatBackend.recover(settings, app.state.x_client, pin))
+    app.state.chat_sessions = chat_manager
     app.add_middleware(SessionMiddleware, secret_key=settings.session_secret(), same_site='strict',
                        session_cookie='outreach_session')
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost', 'testserver'])
     app.mount('/static', StaticFiles(directory=ROOT / 'app' / 'static'), name='static')
     templates = Jinja2Templates(directory=ROOT / 'app' / 'templates')
 
+    @app.middleware('http')
+    async def private_pages(request, call_next):
+        response = await call_next(request)
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['Referrer-Policy'] = 'same-origin'
+        return response
+
+    def chat_owner(request):
+        if 'chat_owner' not in request.session:
+            request.session['chat_owner'] = secrets.token_urlsafe(32)
+        return request.session['chat_owner']
+
     def render(request, template, context=None, status=200):
         if 'csrf' not in request.session:
             request.session['csrf'] = secrets.token_urlsafe(32)
+        chat_owner(request)
         return templates.TemplateResponse(request=request, name=template, context={
             'csrf': request.session['csrf'], **(context or {})}, status_code=status)
 
@@ -83,7 +103,31 @@ def create_app(settings=None, x_client=None, llm_client=None):
     def connection_settings(request: Request):
         return render(request, 'settings.html', {'oauth_configured': settings.oauth_configured,
             'token_saved': settings.token_path.is_file(), 'llm_configured': settings.llm_configured,
-            'llm_model': settings.llm_model})
+            'llm_model': settings.llm_model, 'chat': chat_manager.status(chat_owner(request))})
+
+    @app.post('/chat/unlock')
+    async def unlock_chat(request: Request):
+        form = await checked_form(request)
+        if form.get('confirm_unlock') != 'yes':
+            raise HTTPException(422, 'Confirm the bounded X reads and one passcode recovery attempt.')
+        pin = bytearray(str(form.get('passcode', '')).encode('utf-8'))
+        try:
+            from starlette.concurrency import run_in_threadpool
+            await run_in_threadpool(chat_manager.unlock, chat_owner(request), pin)
+        except (ChatError, XApiError) as exc:
+            raise HTTPException(409, str(exc)) from None
+        except Exception:
+            raise HTTPException(503, 'Chat unlock failed. No automatic retry was made; no keys were created or reset.') from None
+        finally:
+            pin[:] = b'\x00' * len(pin)
+        return RedirectResponse('/settings', status_code=303)
+
+    @app.post('/chat/lock')
+    async def lock_chat(request: Request):
+        await checked_form(request)
+        from starlette.concurrency import run_in_threadpool
+        await run_in_threadpool(chat_manager.lock, chat_owner(request))
+        return RedirectResponse('/settings', status_code=303)
 
     @app.get('/campaigns/new')
     def new_campaign(request: Request):
@@ -186,6 +230,7 @@ def create_app(settings=None, x_client=None, llm_client=None):
 
     @app.get('/campaigns/{campaign_id}/candidates/{candidate_id}/draft')
     def draft_detail(request: Request, campaign_id: int, candidate_id: str):
+        chat_status = chat_manager.status(chat_owner(request))
         with sessions() as db:
             link = draft_candidate(db, campaign_id, candidate_id)
             campaign = db.get(Campaign, campaign_id)
@@ -200,9 +245,53 @@ def create_app(settings=None, x_client=None, llm_client=None):
                 GenerationRun.candidate_id == candidate_id).order_by(GenerationRun.id.desc()).limit(10)).all()
             for run in generations:
                 run.display_result = json.loads(run.result_snapshot) if run.result_snapshot else None
+            permission = db.get(ContactPermission, (chat_status['sender_id'], candidate_id)) if chat_status['unlocked'] else None
+            attempts = db.scalars(select(SendAttempt).where(SendAttempt.recipient_id == candidate_id)
+                                 .order_by(SendAttempt.id.desc())).all()
+            permission_history = db.scalars(select(PermissionEvent).where(PermissionEvent.recipient_id == candidate_id)
+                                           .order_by(PermissionEvent.id.desc()).limit(10)).all()
         return render(request, 'draft.html', {'campaign': campaign, 'candidate': candidate,
             'link': link, 'evidence': evidence, 'draft': current, 'history': history, 'sources': sources,
-            'generations': generations, 'llm_configured': settings.llm_configured, 'llm_model': settings.llm_model})
+            'generations': generations, 'llm_configured': settings.llm_configured, 'llm_model': settings.llm_model,
+            'chat': chat_status, 'permission': permission, 'attempts': attempts, 'permission_history': permission_history,
+            'body_digest': body_digest(current.body) if current else ''})
+
+    @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/permission')
+    async def permission_action(request: Request, campaign_id: int, candidate_id: str):
+        form = await checked_form(request)
+        try:
+            with sessions() as db:
+                draft_candidate(db, campaign_id, candidate_id)
+            from starlette.concurrency import run_in_threadpool
+            await run_in_threadpool(save_permission, chat_owner(request), candidate_id,
+                str(form.get('sender_id', '')), str(form.get('status', '')), str(form.get('evidence', '')))
+        except (ChatError, SendBlocked) as exc:
+            raise HTTPException(409, str(exc)) from None
+        return RedirectResponse(f'/campaigns/{campaign_id}/candidates/{candidate_id}/draft', status_code=303)
+
+    def save_permission(owner, candidate_id, sender_id, status, evidence):
+        with chat_manager.lease(owner) as backend:
+            if sender_id != backend.sender_id:
+                raise SendBlocked('Sender changed. Reload before recording permission.')
+            record_permission(sessions, backend.sender_id, candidate_id, status, evidence)
+
+    @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/send')
+    async def send_message(request: Request, campaign_id: int, candidate_id: str):
+        form = await checked_form(request)
+        if form.get('confirm_send') != f'SEND TO {candidate_id}' or form.get('confirm_paid') != 'yes':
+            raise HTTPException(422, 'Confirm the exact recipient and X API usage before sending.')
+        try:
+            draft_id = int(str(form.get('draft_id', '0')))
+            from starlette.concurrency import run_in_threadpool
+            await run_in_threadpool(send_approved, sessions, settings, chat_manager, chat_owner(request),
+                campaign_id, candidate_id, draft_id, str(form.get('body_digest', '')), str(form.get('sender_id', '')))
+        except (ChatError, SendBlocked) as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError:
+            raise HTTPException(422, 'Invalid draft reference.') from None
+        except Exception:
+            raise HTTPException(503, 'Sending could not finish. Inspect send history and X before continuing; do not resend an unknown attempt.') from None
+        return RedirectResponse(f'/campaigns/{campaign_id}/candidates/{candidate_id}/draft', status_code=303)
 
     @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/generate')
     async def generate_message(request: Request, campaign_id: int, candidate_id: str):

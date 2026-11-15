@@ -21,14 +21,18 @@ def existing(db, sender, recipient):
                       (sender, recipient)).fetchone()
 
 
-def send_once(db, sender, recipient, payload, transport):
+def reserve(db, sender, recipient, payload, message_text=TEST_TEXT):
     try:
         with db:
             db.execute('INSERT INTO test_sends VALUES (?,?,?,?,?,?,?)',
-                       (sender, recipient, payload['message_id'], TEST_TEXT,
+                       (sender, recipient, payload['message_id'], message_text,
                         json.dumps(payload), 'unknown', time.time()))
     except sqlite3.IntegrityError:
         raise ValueError('Blocked: a test send already exists for this sender and recipient.') from None
+
+
+def send_once(db, sender, recipient, payload, transport):
+    reserve(db, sender, recipient, payload)
     # Commit BEFORE network I/O. A crash/timeout or rejected request stays unknown;
     # no automatic retry and no way to clear it through the CLI.
     response = transport(payload)

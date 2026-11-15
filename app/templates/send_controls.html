@@ -1,0 +1,20 @@
+<section class="panel"><h2>Recipient permission &amp; send</h2>
+{% if not chat.unlocked %}<p class="notice">Chat is locked. <a href="/settings">Unlock in Settings</a> to verify the sender account, record recipient permission and send an approved message.</p>
+{% else %}<p>Sender account ID: <strong>{{ chat.sender_id }}</strong><br>Recipient: <strong>@{{ candidate.username }} · {{ candidate.id }}</strong></p>
+<p class="help">Permission is recorded for this sender and recipient across all campaigns. Your approval of a draft does not establish recipient consent. An open inbox or a follow is not proof of consent.</p>
+<p class="notice">Contact permission: <strong>{{ permission.status if permission else 'unknown' }}</strong>{% if permission %}<br>{{ permission.evidence }}{% endif %}</p>
+<form method="post" action="/campaigns/{{ campaign.id }}/candidates/{{ candidate.id }}/permission"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="sender_id" value="{{ chat.sender_id }}">
+<label for="permission-status">Contact status</label><select id="permission-status" name="status"><option value="unknown">Unknown / revoke recorded permission</option><option value="consented">Explicit consent or my own test account</option><option value="opted_out">Opted out - do not contact</option><option value="already_contacted">Already contacted outside this app</option></select>
+<label for="permission-evidence">Evidence, date and scope (10-1500 characters)</label><textarea id="permission-evidence" name="evidence" minlength="10" maxlength="1500" required placeholder="Explain how the recipient agreed to this outreach, or document test-account ownership / opt-out / past contact."></textarea><button class="button secondary">Record contact status</button></form>
+{% set previous = attempts|selectattr('sender_id', 'equalto', chat.sender_id)|list %}
+{% if draft and draft.status == 'approved' and link.review_state == 'shortlisted' and permission and permission.status == 'consented' and not previous %}
+<h3>Send approved revision {{ draft.revision }}</h3><blockquote>{{ draft.body }}</blockquote>
+<p class="help">One encrypted message. Up to 3 X resource reads (recipient keys, conversation events and sender identity) plus one message write. Sending is reserved before the write and cannot be retried here after an unknown result. Earlier CLI sends also block duplicate outreach.</p>
+<form method="post" action="/campaigns/{{ campaign.id }}/candidates/{{ candidate.id }}/send"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="sender_id" value="{{ chat.sender_id }}"><input type="hidden" name="draft_id" value="{{ draft.id }}"><input type="hidden" name="body_digest" value="{{ body_digest }}">
+<label for="confirm-send">Type SEND TO {{ candidate.id }} to confirm this recipient and the exact saved text above</label><input id="confirm-send" name="confirm_send" autocomplete="off" required>
+<label class="checkbox"><input type="checkbox" name="confirm_paid" value="yes" required><span>I approve the X API usage and sending this approved revision to this consenting recipient.</span></label><button class="button">Send approved Chat message</button></form>
+{% elif not previous %}<p class="notice">Sending requires a shortlisted candidate, an approved saved revision and separately recorded recipient consent.</p>{% endif %}
+{% endif %}
+{% if attempts %}<h3>Send history across campaigns</h3>{% for attempt in attempts %}<p class="notice {% if attempt.status == 'unknown' %}error{% endif %}"><strong>{{ attempt.status }} · sender {{ attempt.sender_id }} · draft #{{ attempt.draft_id }}</strong><br>{{ attempt.summary }}<br><span class="muted">Message ID: {{ attempt.message_id }}</span></p>{% endfor %}{% endif %}
+{% if permission_history %}<details><summary>Contact status history (latest 10)</summary>{% for event in permission_history %}<p><strong>{{ event.status }} · sender {{ event.sender_id }} · {{ event.created_at.strftime('%d %b %H:%M') }} UTC</strong><br>{{ event.evidence }}</p>{% endfor %}</details>{% endif %}
+</section>

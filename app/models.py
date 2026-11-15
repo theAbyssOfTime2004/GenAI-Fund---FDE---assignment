@@ -1,4 +1,4 @@
-"""Persistent discovery data. Sending tables will arrive in a later migration."""
+"""Persistent campaigns, evidence, drafts and outreach decisions."""
 from datetime import datetime, timezone
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, text
@@ -109,5 +109,44 @@ class GenerationRun(Base):
     input_snapshot: Mapped[str] = mapped_column(Text)
     result_snapshot: Mapped[str] = mapped_column(Text, default='')
     draft_id: Mapped[int | None] = mapped_column(ForeignKey('drafts.id'), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ContactPermission(Base):
+    __tablename__ = 'contact_permissions'
+    __table_args__ = (CheckConstraint("status IN ('unknown', 'consented', 'opted_out', 'already_contacted')", name='permission_status'),)
+    sender_id: Mapped[str] = mapped_column(String(30), primary_key=True)
+    recipient_id: Mapped[str] = mapped_column(ForeignKey('candidates.id'), primary_key=True)
+    status: Mapped[str] = mapped_column(String(30), default='unknown')
+    evidence: Mapped[str] = mapped_column(Text, default='')
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PermissionEvent(Base):
+    __tablename__ = 'permission_events'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    sender_id: Mapped[str] = mapped_column(String(30))
+    recipient_id: Mapped[str] = mapped_column(ForeignKey('candidates.id'))
+    status: Mapped[str] = mapped_column(String(30))
+    evidence: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SendAttempt(Base):
+    __tablename__ = 'send_attempts'
+    __table_args__ = (
+        UniqueConstraint('sender_id', 'recipient_id', name='uq_outreach_recipient'),
+        CheckConstraint("status IN ('unknown', 'accepted', 'blocked')", name='send_status'),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    sender_id: Mapped[str] = mapped_column(String(30))
+    recipient_id: Mapped[str] = mapped_column(ForeignKey('candidates.id'))
+    draft_id: Mapped[int] = mapped_column(ForeignKey('drafts.id'))
+    body: Mapped[str] = mapped_column(Text)
+    payload: Mapped[str] = mapped_column(Text)
+    message_id: Mapped[str] = mapped_column(String(100))
+    permission_snapshot: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default='unknown')
+    summary: Mapped[str] = mapped_column(Text, default='')
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

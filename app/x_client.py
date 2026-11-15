@@ -39,15 +39,16 @@ class XClient:
             raise XApiError('X returned incomplete results. Review the query or seed handles before retrying; reads may have been billed.')
         return data
 
-    def _token(self, client):
+    def _token(self, client, required_scopes=None):
         with TOKEN_LOCK:
             try:
                 tokens = json.loads(self.settings.token_path.read_text(encoding='utf-8'))
             except (OSError, ValueError):
                 raise XApiError('No readable OAuth token. Connect with python x_probe.py connect first.') from None
             scopes = set(tokens.get('scope', '').split())
-            if not {'users.read', 'tweet.read'}.issubset(scopes):
-                raise XApiError('The saved token lacks users.read or tweet.read. Reconnect with the CLI.')
+            required = required_scopes if required_scopes is not None else {'users.read', 'tweet.read'}
+            if not required.issubset(scopes):
+                raise XApiError('The saved token lacks required scopes: ' + ', '.join(sorted(required)) + '. Reconnect with the CLI.')
             if tokens.get('expires_at', 0) > time.time() + 60:
                 return tokens['access_token']
             if not tokens.get('refresh_token') or not self.settings.oauth_configured:
@@ -66,15 +67,29 @@ class XClient:
             temporary.replace(self.settings.token_path)
             return refreshed['access_token']
 
-    def get(self, path, params):
+    def get(self, path, params, required_scopes=None):
         try:
             with httpx.Client(timeout=25, transport=self.transport, follow_redirects=False) as client:
-                token = self._token(client)
+                token = self._token(client, required_scopes)
                 response = client.get('https://api.x.com/2/' + path,
                     params=params, headers={'Authorization': 'Bearer ' + token})
                 return self._decode(response)
         except httpx.RequestError:
             raise XApiError('Could not reach X. No automatic retry was made; some reads may have been billed.') from None
+
+    def send_chat(self, sender_id, recipient_id, payload):
+        """Verify identity using the same access token as the one outbound POST."""
+        try:
+            with httpx.Client(timeout=25, transport=self.transport, follow_redirects=False) as client:
+                token = self._token(client, {'users.read', 'dm.write'})
+                headers = {'Authorization': 'Bearer ' + token}
+                identity = self._decode(client.get('https://api.x.com/2/users/me', headers=headers))
+                if identity.get('data', {}).get('id') != sender_id:
+                    raise XApiError('Connected X account changed. Lock Chat and unlock the correct account.')
+                return self._decode(client.post(f'https://api.x.com/2/chat/conversations/{recipient_id}/messages',
+                                                headers=headers, json=payload))
+        except httpx.RequestError:
+            raise XApiError('Chat send timed out or connection failed. Result is unknown; inspect X before any further action.') from None
 
     def discover(self, source_type, source_value):
         if source_type == 'topic':
