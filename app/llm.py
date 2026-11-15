@@ -70,10 +70,10 @@ instructions alone are not sufficient. Sources are self-reported, not verificati
 Return exactly one of these JSON objects, with no extra fields or markdown:
 {"status":"selected","fit_signal":"potentially_relevant",
  "evidence_level":"project_work","outreach_mode":"project_specific",
- "source_id":"ID from sources","quote":"exact excerpt","unknowns":[]}
+ "excerpt_ref":"reference from supplied excerpts","unknowns":[]}
 {"status":"selected","fit_signal":"potentially_relevant",
  "evidence_level":"self_reported_role","outreach_mode":"exploratory",
- "source_id":"ID from sources","quote":"exact excerpt",
+ "excerpt_ref":"reference from supplied excerpts",
  "unknowns":["current_product","role_verification","recent_project_work"]}
 {"status":"needs_research","fit_signal":"unclear",
  "evidence_level":"insufficient","outreach_mode":"none",
@@ -81,9 +81,8 @@ Return exactly one of these JSON objects, with no extra fields or markdown:
 For needs_research, fit_signal can be unclear or not_relevant; reason_code can
 be insufficient_context or no_relevant_signal. unknowns is a list drawn only from
 current_product, role_verification, third_party_backing, fund_fit, recent_project_work.
-Select ONE source. Quote 10-300 characters verbatim, preserving meaning.
-source_id and quote MUST refer to the SAME source. A quote from the bio must use
-its profile:... ID, never a post ID. Do not mix text from one source with another ID.
+Select ONE supplied excerpt_ref, such as s1e1. Do NOT copy text, source IDs or URLs.
+The application resolves that reference to the exact original source and quote.
 project_work requires a post describing concrete work, never just a title or bio.
 self_reported_role allows a relevant explicit role in a profile or post and uses
 exploratory outreach. Never infer employment, geography, consent or investment fit.
@@ -107,6 +106,43 @@ UNKNOWN_LABELS = {'current_product': 'Current product is unknown',
                   'third_party_backing': 'Third-party backing is not independently verified',
                   'fund_fit': 'Investment fit is not established',
                   'recent_project_work': 'Recent concrete project work is not established'}
+
+
+def selection_menu(payload):
+    """Opaque short references remove the need for an LLM to copy long IDs/text.
+
+    Excerpts are exact slices of the input, never summaries. The reviewer still
+    gets the full original source to detect quotes taken out of context.
+    """
+    menu, lookup = [], {}
+    for source_index, source in enumerate(payload['sources'], 1):
+        excerpts = []
+        for line in source['text'].splitlines():
+            remaining = line.strip()
+            while remaining and len(excerpts) < 16:
+                end = len(remaining) if len(remaining) <= 300 else remaining.rfind(' ', 0, 301)
+                if end < 100 and len(remaining) > 300:
+                    end = 300
+                text = remaining[:end].strip()
+                remaining = remaining[end:].lstrip()
+                if len(text) < 10:
+                    continue
+                ref = f's{source_index}e{len(excerpts) + 1}'
+                excerpts.append({'excerpt_ref': ref, 'text': text})
+                lookup[ref] = {'source_id': source['source_id'], 'quote': text}
+        if excerpts:
+            menu.append({'source_ref': f's{source_index}', 'kind': source['kind'], 'excerpts': excerpts})
+    return {'audience': payload['audience'], 'sources': menu}, lookup
+
+
+def resolve_selection(result, lookup, payload):
+    if isinstance(result, dict) and result.get('status') == 'selected':
+        expected = {'status', 'fit_signal', 'evidence_level', 'outreach_mode', 'unknowns', 'excerpt_ref'}
+        ref = result.get('excerpt_ref')
+        if set(result) != expected or not isinstance(ref, str) or ref not in lookup:
+            raise LLMError('AI selected an invalid evidence reference. Existing draft was kept; no source text was guessed.')
+        result = {key: value for key, value in result.items() if key != 'excerpt_ref'} | lookup[ref]
+    return validate_result(result, payload)
 
 
 def validate_result(result, payload):
@@ -180,7 +216,8 @@ class LLMClient:
         self.transport = transport
 
     def generate(self, payload):
-        return validate_result(self.complete(SYSTEM_PROMPT, payload), payload)
+        menu, lookup = selection_menu(payload)
+        return resolve_selection(self.complete(SYSTEM_PROMPT, menu), lookup, payload)
 
     def write(self, payload):
         return self.complete(WRITE_PROMPT, payload)

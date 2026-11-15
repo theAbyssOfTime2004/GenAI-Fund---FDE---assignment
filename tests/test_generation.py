@@ -14,6 +14,7 @@ from tests import test_drafting
 NEEDS_RESEARCH = {'status': 'needs_research', 'fit_signal': 'unclear', 'evidence_level': 'insufficient', 'outreach_mode': 'none', 'reason_code': 'insufficient_context', 'unknowns': ['current_product']}
 
 RESULT = {'status': 'selected', 'fit_signal': 'potentially_relevant', 'evidence_level': 'project_work', 'outreach_mode': 'project_specific', 'unknowns': [], 'source_id': '456', 'quote': 'We built a new robot hand.'}
+WIRE_RESULT = {key: value for key, value in RESULT.items() if key not in ('source_id', 'quote')} | {'excerpt_ref': 's1e1'}
 MESSAGE = {'body': 'Hi, I saw your post about a robot hand.\n\nWould you be open to a conversation with GenAI Fund?',
            'claims': [{'text': 'your post about a robot hand', 'source_id': '456',
                        'quote': 'We built a new robot hand.'}]}
@@ -239,7 +240,7 @@ class GenerationTests(unittest.TestCase):
             self.assertEqual(len(body['messages']), 2)
             self.assertEqual(request.url.path, '/v1/chat/completions')
             return httpx.Response(200, json={'choices': [{'finish_reason': 'stop',
-                'message': {'content': json.dumps(RESULT)}}]})
+                'message': {'content': json.dumps(WIRE_RESULT)}}]})
         client = LLMClient(settings, httpx.MockTransport(handler))
         self.assertEqual(client.generate(self.payload()), RESULT)
         self.assertEqual(len(calls), 1)
@@ -254,7 +255,7 @@ class GenerationTests(unittest.TestCase):
     def test_adapter_rejects_truncated_or_invalid_output(self):
         settings = replace(self.settings, llm_api_key='test', llm_model='test')
         for choice in [
-            {'finish_reason': 'length', 'message': {'content': json.dumps(RESULT)}},
+            {'finish_reason': 'length', 'message': {'content': json.dumps(WIRE_RESULT)}},
             {'finish_reason': 'stop', 'message': {'content': 'not JSON'}},
             {'finish_reason': 'stop', 'message': {'content': '[]'}},
         ]:
@@ -268,7 +269,7 @@ class GenerationTests(unittest.TestCase):
         def handler(request):
             calls.append(request)
             return httpx.Response(200, json={'choices': [{'finish_reason': 'stop',
-                'message': {'content': json.dumps(RESULT)}}]})
+                'message': {'content': json.dumps(WIRE_RESULT)}}]})
         for base_url in ('http://127.0.0.1:8000/v1', 'http://localhost:8000/v1', 'http://[::1]:8000/v1'):
             settings = replace(self.settings, llm_api_key='local', llm_model='local', llm_base_url=base_url)
             self.assertEqual(LLMClient(settings, httpx.MockTransport(handler)).generate(self.payload()), RESULT)
