@@ -10,15 +10,19 @@ class DraftConflict(ValueError):
     pass
 
 
-def save_draft(db, campaign_id, candidate_id, body, previous_id, *, source_snapshot=None, force_revision=False):
-    body = body.strip()
+def normalize_body(body):
+    return body.replace('\r\n', '\n').replace('\r', '\n').strip()
+
+
+def save_draft(db, campaign_id, candidate_id, body, previous_id, *, source_snapshot=None):
+    body = normalize_body(body)
     if not 1 <= len(body) <= 2000:
         raise ValueError('Message must contain 1–2000 characters.')
     current = db.scalar(select(Draft).where(Draft.campaign_id == campaign_id,
         Draft.candidate_id == candidate_id, Draft.status != 'superseded'))
     if (current.id if current else 0) != previous_id:
         raise DraftConflict('This draft changed in another tab. Reload before editing.')
-    if current and current.body == body and not force_revision:
+    if current and normalize_body(current.body) == body:
         return current
     evidence = db.scalars(select(Evidence).where(Evidence.campaign_id == campaign_id,
         Evidence.candidate_id == candidate_id).order_by(Evidence.id)).all()

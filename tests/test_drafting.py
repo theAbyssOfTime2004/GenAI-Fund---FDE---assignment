@@ -74,3 +74,16 @@ class DraftTests(unittest.TestCase):
         self.assertNotIn('<script>alert(1)</script>', page.text)
         self.assertIn('&lt;script&gt;', page.text)
         self.assertEqual(self.action('approved', self.latest().id + 10).status_code, 409)
+
+    def test_browser_line_endings_do_not_create_duplicate_or_revoke_approval(self):
+        text = 'Hi, I saw your robot hand post.\n\nWould you be open to a conversation?'
+        self.action('save', body=text)
+        first = self.latest()
+        self.action('approved', first.id)
+        for body in (text.replace('\n', '\r\n'), text, '  ' + text + '\n'):
+            self.assertEqual(self.action('save', first.id, body).status_code, 200)
+            self.assertEqual((self.latest().id, self.latest().status), (first.id, 'approved'))
+        with self.app.state.sessions.begin() as db:
+            db.get(Draft, first.id).body = text.replace('\n', '\r\n')
+        self.assertEqual(self.action('save', first.id, text).status_code, 200)
+        self.assertEqual(self.latest().id, first.id)

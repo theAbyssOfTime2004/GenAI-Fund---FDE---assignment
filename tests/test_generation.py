@@ -59,11 +59,20 @@ class GenerationTests(unittest.TestCase):
         with self.app.state.sessions() as db:
             return db.scalar(select(GenerationRun).order_by(GenerationRun.id.desc()))
 
+    def save_proposal(self, previous_id=0, body=None, generation_id=None):
+        run = self.run_record()
+        return self.client.post(self.url, data={'csrf': self.token(self.url), 'action': 'save',
+            'draft_id': str(previous_id), 'generation_id': str(generation_id or run.id),
+            'body': body if body is not None else json.loads(run.result_snapshot)['body']})
+
     def test_generation_creates_unapproved_revision_with_exact_provenance(self):
         self.action('save')
         first = self.latest()
         self.action('approved', first.id)
         self.generate(first.id)
+        self.assertEqual((self.latest().id, self.latest().status), (first.id, 'approved'))
+        self.assertIsNone(self.run_record().draft_id)
+        self.assertEqual(self.save_proposal(first.id).status_code, 200)
         draft, run = self.latest(), self.run_record()
         self.assertEqual((draft.revision, draft.status), (2, 'draft'))
         self.assertEqual((run.status, run.draft_id), ('complete', draft.id))
@@ -85,6 +94,9 @@ class GenerationTests(unittest.TestCase):
             'text': 'your bio introduces you as a robotics co-founder',
             'source_id': 'profile:123', 'quote': 'Co-founder at a robotics company.'}]}
         self.generate()
+        self.assertIsNone(self.latest())
+        self.assertIn('Evidence for this unsaved suggestion', self.client.get(self.url).text)
+        self.assertEqual(self.save_proposal().status_code, 200)
         draft = self.latest()
         self.assertIsNotNone(draft)
         self.assertEqual(draft.status, 'draft')
@@ -100,6 +112,59 @@ class GenerationTests(unittest.TestCase):
         payload = self.payload()
         self.assertEqual([source['kind'] for source in payload['sources']], ['post', 'profile'])
         self.assertEqual(payload['sources'][1]['source_id'], 'profile:123')
+
+    def test_generating_repeatedly_creates_no_revisions_and_save_is_idempotent(self):
+        self.generate()
+        self.generate()
+        self.assertIsNone(self.latest())
+        run_id = self.run_record().id
+        page = self.client.get(self.url)
+        self.assertIn('AI suggestion #', page.text)
+        self.assertNotIn('Review saved revision', page.text)
+        self.assertEqual(self.action('approved', run_id).status_code, 409)
+        browser_body = MESSAGE['body'].replace('\n', '\r\n')
+        self.assertEqual(self.save_proposal(body=browser_body).status_code, 200)
+        first = self.latest()
+        self.assertEqual((first.revision, first.status), (1, 'draft'))
+        self.assertEqual(first.body, MESSAGE['body'])
+        self.assertEqual(self.save_proposal(body=browser_body, generation_id=run_id).status_code, 200)
+        self.assertEqual(self.latest().id, first.id)
+        self.assertEqual(self.action('save', first.id, browser_body).status_code, 200)
+        self.assertEqual(self.latest().id, first.id)
+
+    def test_proposal_can_be_edited_before_first_save_or_discarded(self):
+        self.generate()
+        edited = 'I read your robot hand post. Could you share more about the project?'
+        self.assertEqual(self.save_proposal(body=edited).status_code, 200)
+        draft = self.latest()
+        self.assertEqual((draft.revision, draft.body), (1, edited))
+        self.generate(draft.id)
+        self.assertEqual(self.client.post(self.url, data={'csrf': self.token(self.url),
+            'action': 'discard_suggestion', 'generation_id': self.run_record().id}).status_code, 200)
+        self.assertEqual(self.run_record().status, 'discarded')
+        self.assertEqual(self.latest().id, draft.id)
+        self.assertNotIn('AI suggestion #', self.client.get(self.url).text)
+
+    def test_stale_proposal_cannot_overwrite_saved_edit_or_new_approval(self):
+        self.action('save')
+        first = self.latest()
+        self.generate(first.id)
+        run_id = self.run_record().id
+        self.action('approved', first.id)
+        self.assertEqual(self.save_proposal(first.id, generation_id=run_id).status_code, 409)
+        self.assertEqual((self.latest().id, self.latest().status), (first.id, 'approved'))
+        self.action('save', first.id, 'Manual edit after generation')
+        second = self.latest()
+        self.assertEqual(self.save_proposal(first.id, generation_id=run_id).status_code, 409)
+        self.assertEqual(self.latest().id, second.id)
+
+    def test_identical_proposal_does_not_duplicate_or_revoke_saved_approval(self):
+        self.action('save', body=MESSAGE['body'])
+        first = self.latest()
+        self.action('approved', first.id)
+        self.generate(first.id)
+        self.assertEqual(self.save_proposal(first.id).status_code, 200)
+        self.assertEqual((self.latest().id, self.latest().status), (first.id, 'approved'))
 
     def test_bad_citations_preserve_existing_approved_draft(self):
         self.action('save')
@@ -181,6 +246,8 @@ class GenerationTests(unittest.TestCase):
             raise LLMError('provider unavailable')
         self.llm.write = failed_write
         self.generate(first.id)
+        self.assertEqual(self.latest().status, 'approved')
+        self.assertEqual(self.save_proposal(first.id).status_code, 200)
         draft = self.latest()
         self.assertEqual((draft.revision, draft.status), (2, 'draft'))
         self.assertIn('https://x.com/i/status/456', draft.body)
@@ -217,6 +284,11 @@ class GenerationTests(unittest.TestCase):
             response = web.post(endpoint, data={'csrf': token, 'confirm_ai': 'yes', 'draft_id': '0'})
             self.assertEqual(response.status_code, 200)
             self.assertIn('Latest AI attempt: complete', response.text)
+            self.assertIsNone(self.latest())
+            self.assertIn('AI suggestion #', response.text)
+            response = web.post(self.url, data={'csrf': token, 'action': 'save',
+                'draft_id': '0', 'generation_id': str(self.run_record().id), 'body': MESSAGE['body']})
+            self.assertEqual(response.status_code, 200)
             self.assertEqual(self.latest().status, 'draft')
         with self.app.state.sessions.begin() as db:
             db.add(GenerationRun(campaign_id=1, candidate_id='123', model='test-model',

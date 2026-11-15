@@ -16,7 +16,7 @@ from app.chat import ChatError, ChatSessions, XChatBackend
 from app.database import make_engine, migrate, session_factory
 from app.discovery import normalize_source, save_results
 from app.drafting import DraftConflict, decide_draft, save_draft
-from app.generation import generate_draft
+from app.generation import generate_draft, save_suggestion
 from app.llm import LLMClient, UNKNOWN_LABELS
 from app.models import Campaign, CampaignCandidate, Candidate, ContactPermission, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt
 from app.sending import SendBlocked, body_digest, record_permission, send_approved
@@ -246,6 +246,12 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
                 GenerationRun.candidate_id == candidate_id).order_by(GenerationRun.id.desc()).limit(10)).all()
             for run in generations:
                 run.display_result = json.loads(run.result_snapshot) if run.result_snapshot else None
+            proposal = next((run for run in generations if run.status == 'complete' and run.draft_id is None
+                and run.display_result and 'base_draft_id' in run.display_result
+                and run.display_result['base_draft_id'] == (current.id if current else 0)
+                and run.display_result['base_draft_status'] == (current.status if current else None)), None)
+            proposal_sources = ([source for source in json.loads(proposal.input_snapshot)['sources']
+                if source['source_id'] == proposal.display_result['source_id']] if proposal else [])
             permission = db.get(ContactPermission, (chat_status['sender_id'], candidate_id)) if chat_status['unlocked'] else None
             attempts = db.scalars(select(SendAttempt).where(SendAttempt.recipient_id == candidate_id)
                                  .order_by(SendAttempt.id.desc())).all()
@@ -254,6 +260,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         return render(request, 'draft.html', {'campaign': campaign, 'candidate': candidate,
             'link': link, 'evidence': evidence, 'draft': current, 'history': history, 'sources': sources,
             'generations': generations, 'llm_configured': settings.llm_configured, 'llm_model': settings.llm_model,
+            'proposal': proposal, 'proposal_sources': proposal_sources,
             'chat': chat_status, 'permission': permission, 'attempts': attempts, 'permission_history': permission_history,
             'body_digest': body_digest(current.body) if current else ''})
 
@@ -318,12 +325,24 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         try:
             draft_id = int(str(form.get('draft_id', '0')))
             with sessions.begin() as db:
+                db.connection().exec_driver_sql('BEGIN IMMEDIATE')
                 link = draft_candidate(db, campaign_id, candidate_id)
                 if link.review_state != 'shortlisted':
                     raise HTTPException(409, 'Shortlist this candidate before drafting or reviewing a message.')
                 action = str(form.get('action', ''))
                 if action == 'save':
-                    save_draft(db, campaign_id, candidate_id, str(form.get('body', '')), draft_id)
+                    generation_id = int(str(form.get('generation_id', '0')))
+                    if generation_id:
+                        save_suggestion(db, campaign_id, candidate_id, generation_id, str(form.get('body', '')), draft_id)
+                    else:
+                        save_draft(db, campaign_id, candidate_id, str(form.get('body', '')), draft_id)
+                elif action == 'discard_suggestion':
+                    run = db.get(GenerationRun, int(str(form.get('generation_id', '0'))))
+                    if (not run or run.campaign_id != campaign_id or run.candidate_id != candidate_id
+                            or run.status != 'complete' or run.draft_id is not None):
+                        raise DraftConflict('This suggestion is no longer available.')
+                    run.status = 'discarded'
+                    run.summary = 'AI suggestion discarded by the operator. Saved revisions were not changed.'
                 elif action in ('approved', 'rejected'):
                     decide_draft(db, campaign_id, candidate_id, draft_id, action)
                 else:
