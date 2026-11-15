@@ -22,7 +22,11 @@ def save_draft(db, campaign_id, candidate_id, body, previous_id, *, source_snaps
         return current
     evidence = db.scalars(select(Evidence).where(Evidence.campaign_id == campaign_id,
         Evidence.candidate_id == candidate_id).order_by(Evidence.id)).all()
-    if not evidence:
+    if not evidence and source_snapshot is None and current:
+        previous_sources = json.loads(current.evidence_snapshot)
+        if any(item.get('kind') == 'profile' for item in previous_sources):
+            source_snapshot = previous_sources
+    if not evidence and not source_snapshot:
         raise ValueError('Collect supporting post evidence before drafting.')
     revision = current.revision + 1 if current else 1
     if current:

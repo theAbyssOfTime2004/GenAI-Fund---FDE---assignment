@@ -9,7 +9,7 @@ from app.llm import DM_INVITATION, LLMError, compose_message, validate_result
 
 
 ISSUES = {'unsupported_claim', 'sender_claim', 'injected_instruction',
-          'misleading_quote', 'irrelevant_source', 'missing_invitation'}
+          'misleading_quote', 'irrelevant_source', 'missing_invitation', 'evidence_level_mismatch'}
 
 
 class FlowState(TypedDict, total=False):
@@ -35,10 +35,12 @@ def validate_message(result, selection):
         raise LLMError('AI messages must not contain links, email addresses or control characters.')
     if re.search(r"\b(?:fund|we|our|ours|us|my|i am)\b|\bi['’]m\b", body, re.I):
         raise LLMError('Sender wording is reserved for the fixed invitation.')
+    if selection['source_id'].startswith('profile:') and re.search(r'\bpost\b', body, re.I):
+        raise LLMError('The selected source is a profile bio, not a post.')
     for claim in claims:
-        if not isinstance(claim, dict) or set(claim) != {'text', 'post_id', 'quote'}:
+        if not isinstance(claim, dict) or set(claim) != {'text', 'source_id', 'quote'}:
             raise LLMError('Invalid claim shape.')
-        if (claim['post_id'] != selection['post_id'] or not isinstance(claim['text'], str)
+        if (claim['source_id'] != selection['source_id'] or not isinstance(claim['text'], str)
                 or not claim['text'].strip() or claim['text'] not in body
                 or not isinstance(claim['quote'], str) or not claim['quote'].strip()
                 or claim['quote'] not in selection['quote']):
@@ -69,12 +71,13 @@ def run_workflow(client, payload, username, record=None):
     def emit(step, **details):
         events.append({'step': step, **details})
         if record:
-            record({'workflow_version': 1, 'steps': list(events)})
+            record({'workflow_version': 2, 'steps': list(events)})
 
     def select(state):
         try:
             selection = (validate_result(client.generate(payload), payload) if payload['sources'] else
-                         {'status': 'insufficient_evidence', 'reason_code': 'no_relevant_work_signal'})
+                         {'status': 'needs_research', 'fit_signal': 'unclear', 'evidence_level': 'insufficient',
+                          'outreach_mode': 'none', 'reason_code': 'insufficient_context', 'unknowns': ['current_product']})
         except LLMError:
             emit('select', outcome='unavailable_or_invalid')
             raise
@@ -82,14 +85,17 @@ def run_workflow(client, payload, username, record=None):
         return {'selection': selection, 'repaired': False}
 
     def abstain(state):
-        result = {'status': 'insufficient_evidence', 'reason_code': 'no_relevant_work_signal'}
+        result = {**state['selection'], 'status': 'needs_research', 'outreach_mode': 'none'}
+        if state.get('issues'):
+            result['review_issues'] = state['issues']
         emit('abstain', result=result)
         return {'result': result}
 
     def write(state):
         selection = state['selection']
+        source = next(item for item in payload['sources'] if item['source_id'] == selection['source_id'])
         request = {'sender': {'name': 'GenAI Fund'}, 'recipient_handle': username,
-                   'evidence': selection}
+                   'evidence': selection, 'outreach_mode': selection['outreach_mode'], 'source_kind': source['kind']}
         if state.get('repaired'):
             request['repair_issues'] = state['issues']
         step = 'repair' if state.get('repaired') else 'write'
@@ -107,7 +113,7 @@ def run_workflow(client, payload, username, record=None):
         return {'candidate': candidate, 'mode': 'review'}
 
     def review(state):
-        source = next(item for item in payload['sources'] if item['post_id'] == state['selection']['post_id'])
+        source = next(item for item in payload['sources'] if item['source_id'] == state['selection']['source_id'])
         try:
             result = validate_review(client.review({'sender': {'name': 'GenAI Fund'},
                 'audience': payload['audience'], 'source': source, 'evidence': state['selection'],
@@ -117,7 +123,7 @@ def run_workflow(client, payload, username, record=None):
             return {'mode': 'fallback'}
         emit('review', result=result)
         if 'irrelevant_source' in result['issues'] or 'misleading_quote' in result['issues']:
-            return {'mode': 'abstain'}
+            return {'mode': 'abstain', 'issues': result['issues']}
         return {'issues': result['issues'], 'mode': 'pass' if result['verdict'] == 'pass' else 'invalid'}
 
     def repair(state):
@@ -160,4 +166,8 @@ def run_workflow(client, payload, username, record=None):
     with tracing_context(enabled=False):
         state = graph.compile().invoke({'payload': payload, 'username': username},
                                        config={'recursion_limit': 12})
-    return {**state['result'], 'workflow_version': 1, 'steps': events}
+    result = state['result']
+    if result.get('source_id'):
+        source = next(item for item in payload['sources'] if item['source_id'] == result['source_id'])
+        result = {**result, 'source_url': source['url'], 'source_kind': source['kind']}
+    return {**result, 'workflow_version': 2, 'steps': events}

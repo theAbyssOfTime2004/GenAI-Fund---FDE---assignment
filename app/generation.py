@@ -47,9 +47,9 @@ def generate_draft(sessions, client, model, campaign_id, candidate_id, previous_
         with sessions.begin() as db:
             run = db.get(GenerationRun, run_id)
             run.result_snapshot = json.dumps(result, ensure_ascii=False)
-            if result['status'] == 'insufficient_evidence':
-                run.status = 'insufficient_evidence'
-                run.summary = 'No sufficient work evidence was selected. No new draft was created; the existing draft and approval were kept.'
+            if result['status'] == 'needs_research':
+                run.status = 'needs_research'
+                run.summary = 'More research is needed before a grounded opening can be written. This is not a candidate rejection. Existing drafts and approvals were kept.'
                 return
             link = db.get(CampaignCandidate, (campaign_id, candidate_id))
             current = current_draft(db, campaign_id, candidate_id)
@@ -58,7 +58,7 @@ def generate_draft(sessions, client, model, campaign_id, candidate_id, previous_
                     or (current.status if current else None) != previous_status):
                 raise DraftConflict('Candidate or draft changed while AI was running. Existing draft was kept.')
             body = result['body']
-            sources = [item for item in payload['sources'] if item['post_id'] == result['post_id']]
+            sources = [item for item in payload['sources'] if item['source_id'] == result['source_id']]
             draft = save_draft(db, campaign_id, candidate_id, body, previous_id,
                                source_snapshot=sources, force_revision=True)
             run.status = 'complete'

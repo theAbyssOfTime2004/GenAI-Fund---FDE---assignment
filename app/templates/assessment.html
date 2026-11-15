@@ -1,0 +1,11 @@
+{% if assessment and assessment.fit_signal %}
+<section class="notice"><h3>Candidate signal &amp; evidence</h3>
+<p><strong>{{ {'potentially_relevant': 'Potentially relevant - worth exploring', 'unclear': 'Fit unclear - more research needed', 'not_relevant': 'No relevant signal in the supplied sources'}[assessment.fit_signal] }}</strong></p>
+<p>Evidence: <strong>{{ {'project_work': 'Self-reported project work', 'self_reported_role': 'Self-reported role - not independently verified', 'insufficient': 'Not enough context for a grounded opening'}[assessment.evidence_level] }}</strong><br>
+Outreach: <strong>{{ {'project_specific': 'Project-specific conversation', 'exploratory': 'Exploratory - ask what they are building', 'none': 'Research before drafting'}[assessment.outreach_mode] }}</strong></p>
+{% if assessment.unknowns %}<p>Still unknown:</p><ul>{% for gap in assessment.unknowns %}<li>{{ research_gap_labels[gap] }}</li>{% endfor %}</ul>{% endif %}
+{% if assessment.quote %}<blockquote>{{ assessment.quote }}</blockquote>{% if assessment.source_url %}<a href="{{ assessment.source_url }}" target="_blank" rel="noopener noreferrer">Selected {{ assessment.source_kind }} source</a>{% endif %}{% endif %}
+{% if assessment.review_issues %}<p>Automated review requested more research: {{ assessment.review_issues|join(', ') }}.</p>{% endif %}
+<p class="help">This assesses the supplied sources, not investment suitability. Source matching does not independently verify a person's role, backing or project claims. Human review decides whether to proceed.</p>
+</section>
+{% endif %}

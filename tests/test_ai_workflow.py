@@ -4,12 +4,14 @@ from app.ai_workflow import run_workflow
 from app.llm import LLMError
 
 
-SELECTION = {'status': 'selected', 'post_id': '456', 'quote': 'I built a robot hand.'}
+NEEDS_RESEARCH = {'status': 'needs_research', 'fit_signal': 'unclear', 'evidence_level': 'insufficient', 'outreach_mode': 'none', 'reason_code': 'insufficient_context', 'unknowns': ['current_product']}
+
+SELECTION = {'status': 'selected', 'fit_signal': 'potentially_relevant', 'evidence_level': 'project_work', 'outreach_mode': 'project_specific', 'unknowns': [], 'source_id': '456', 'quote': 'I built a robot hand.'}
 PAYLOAD = {'audience': 'Robotics builders', 'sources': [
-    {'post_id': '456', 'text': 'I built a robot hand. Design files are available.',
+    {'source_id': '456', 'kind': 'post', 'text': 'I built a robot hand. Design files are available.',
      'url': 'https://x.com/i/status/456', 'posted_at': ''}]}
 MESSAGE = {'opening': 'Hi, I saw your robot hand post.',
-           'claims': [{'text': 'your robot hand post', 'post_id': '456', 'quote': 'I built a robot hand.'}]}
+           'claims': [{'text': 'your robot hand post', 'source_id': '456', 'quote': 'I built a robot hand.'}]}
 PASS = {'verdict': 'pass', 'issues': []}
 REVISE = {'verdict': 'revise', 'issues': ['unsupported_claim']}
 
@@ -41,6 +43,58 @@ class ScriptedClient:
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_profile_role_allows_exploratory_outreach_without_project_posts(self):
+        profile = {'source_id': 'profile:123', 'kind': 'profile',
+                   'text': 'Co-founder at a robotics company.', 'url': 'https://x.com/i/user/123', 'posted_at': ''}
+        selection = {**SELECTION, 'source_id': 'profile:123', 'quote': profile['text'],
+                     'evidence_level': 'self_reported_role', 'outreach_mode': 'exploratory'}
+        opening = 'Hi, your bio introduces you as a robotics co-founder. What are you building?'
+        message = {'opening': opening, 'claims': [{'text': 'your bio introduces you as a robotics co-founder',
+                   'source_id': 'profile:123', 'quote': profile['text']}]}
+        client = ScriptedClient(selection=selection, writes=[message])
+        result = run_workflow(client, {'audience': PAYLOAD['audience'], 'sources': [profile]}, 'builder')
+        self.assertEqual(result['outreach_mode'], 'exploratory')
+        self.assertEqual(result['evidence_level'], 'self_reported_role')
+        self.assertEqual(result['source_url'], profile['url'])
+        self.assertIn('role_verification', result['unknowns'])
+        self.assertIn('current_product', result['unknowns'])
+        self.assertEqual(client.calls[1][1]['outreach_mode'], 'exploratory')
+        self.assertEqual(client.calls[2][1]['source']['kind'], 'profile')
+        self.assertTrue(result['body'].startswith(opening))
+
+    def test_profile_cannot_be_promoted_to_project_work_by_model(self):
+        from app.llm import validate_result
+        profile = {'source_id': 'profile:123', 'kind': 'profile', 'text': 'I built a robot hand.',
+                   'url': 'https://x.com/i/user/123', 'posted_at': ''}
+        payload = {'audience': PAYLOAD['audience'], 'sources': [profile]}
+        with self.assertRaises(LLMError):
+            validate_result({**SELECTION, 'source_id': 'profile:123'}, payload)
+        with self.assertRaises(LLMError):
+            validate_result({**SELECTION, 'outreach_mode': 'exploratory'}, PAYLOAD)
+
+    def test_verbatim_bio_quote_is_bound_to_its_actual_unique_source(self):
+        from app.llm import validate_result
+        profile = {'source_id': 'profile:123', 'kind': 'profile', 'text': 'Co-founder at a robotics company.',
+                   'url': 'https://x.com/i/user/123', 'posted_at': ''}
+        payload = {**PAYLOAD, 'sources': PAYLOAD['sources'] + [profile]}
+        mixed = {**SELECTION, 'quote': profile['text'], 'evidence_level': 'self_reported_role',
+                 'outreach_mode': 'exploratory'}
+        result = validate_result(mixed, payload)
+        self.assertEqual(result['source_id'], 'profile:123')
+        with self.assertRaises(LLMError):
+            validate_result({**mixed, 'evidence_level': 'project_work', 'outreach_mode': 'project_specific'}, payload)
+        duplicate = {**profile, 'source_id': 'profile:456'}
+        with self.assertRaises(LLMError):
+            validate_result(mixed, {**payload, 'sources': payload['sources'] + [duplicate]})
+
+    def test_evidence_level_mismatch_rewrites_without_rejecting_candidate(self):
+        client = ScriptedClient(writes=[MESSAGE, MESSAGE], reviews=[
+            {'verdict': 'revise', 'issues': ['evidence_level_mismatch']}, PASS])
+        result = run_workflow(client, PAYLOAD, 'builder')
+        self.assertEqual(result['status'], 'selected')
+        self.assertEqual(result['mode'], 'ai_written')
+        self.assertEqual(len(client.calls), 5)
+
     def test_success_has_three_calls_and_no_approval(self):
         client = ScriptedClient()
         snapshots = []
@@ -70,7 +124,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('https://x.com/i/status/456', result['body'])
 
     def test_structurally_invalid_claims_are_not_sent_to_reviewer(self):
-        bad = {**MESSAGE, 'claims': [{'text': 'robot hand', 'post_id': '456', 'quote': 'invented'}]}
+        bad = {**MESSAGE, 'claims': [{'text': 'robot hand', 'source_id': '456', 'quote': 'invented'}]}
         client = ScriptedClient(writes=[bad, bad], reviews=[])
         result = run_workflow(client, PAYLOAD, 'builder')
         self.assertEqual([name for name, _ in client.calls], ['select', 'write', 'write'])
@@ -89,15 +143,14 @@ class WorkflowTests(unittest.TestCase):
         for issue in ('irrelevant_source', 'misleading_quote'):
             client = ScriptedClient(reviews=[{'verdict': 'revise', 'issues': [issue]}])
             result = run_workflow(client, PAYLOAD, 'builder')
-            self.assertEqual(result['status'], 'insufficient_evidence')
+            self.assertEqual(result['status'], 'needs_research')
             self.assertNotIn('body', result)
             self.assertEqual(len(client.calls), 3)
 
     def test_selection_abstention_never_calls_writer(self):
-        client = ScriptedClient(selection={'status': 'insufficient_evidence',
-                                          'reason_code': 'no_relevant_work_signal'})
+        client = ScriptedClient(selection=dict(NEEDS_RESEARCH))
         result = run_workflow(client, PAYLOAD, 'builder')
-        self.assertEqual(result['status'], 'insufficient_evidence')
+        self.assertEqual(result['status'], 'needs_research')
         self.assertEqual(len(client.calls), 1)
 
     def test_extra_link_and_injected_fields_require_repair_or_fallback(self):

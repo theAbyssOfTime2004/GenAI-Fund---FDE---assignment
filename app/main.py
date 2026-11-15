@@ -17,7 +17,7 @@ from app.database import make_engine, migrate, session_factory
 from app.discovery import normalize_source, save_results
 from app.drafting import DraftConflict, decide_draft, save_draft
 from app.generation import generate_draft
-from app.llm import LLMClient
+from app.llm import LLMClient, UNKNOWN_LABELS
 from app.models import Campaign, CampaignCandidate, Candidate, ContactPermission, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt
 from app.sending import SendBlocked, body_digest, record_permission, send_approved
 from app.x_client import XApiError, XClient
@@ -55,6 +55,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost', 'testserver'])
     app.mount('/static', StaticFiles(directory=ROOT / 'app' / 'static'), name='static')
     templates = Jinja2Templates(directory=ROOT / 'app' / 'templates')
+    templates.env.globals['research_gap_labels'] = UNKNOWN_LABELS
 
     @app.middleware('http')
     async def private_pages(request, call_next):
