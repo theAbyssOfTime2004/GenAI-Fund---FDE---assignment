@@ -59,7 +59,15 @@ Controlled repeats use `ControlledTestSend` and separate ledger reservations.
 They require an accepted prior contact, a distinct saved/approved test message,
 explicit ownership/recipient confirmation and current consent. They do not delete
 initial reservations or allow ordinary campaigns to resend. Unknown attempts,
-duplicate body/revision and reused remote message IDs remain blocked.
+duplicate body/revision and reused remote message IDs remain blocked. Each owned
+recipient keeps one controlled-test campaign; creating another for the same handle
+or account ID reuses it, so repeat tests stay in one revision history.
+
+Session approvals let the operator pre-approve two scopes, X API reads and AI
+evidence sharing, for 60 minutes in the signed session cookie. Each record carries
+a per-process boot ID, so a restart invalidates it. Routes accept either the
+per-action checkbox or an active approval for that scope. Sends are outside both
+scopes and keep their typed confirmation.
 
 ## Chat cryptography boundary
 

@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import json
 import secrets
+import time
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse
@@ -24,6 +25,28 @@ from app.llm import LLMClient, UNKNOWN_LABELS
 from app.models import Campaign, CampaignCandidate, Candidate, ChatEvent, ContactPermission, ControlledTestSend, Conversation, ConversationSetup, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt, SyncRun
 from app.sending import SendBlocked, body_digest, record_permission, send_approved
 from app.x_client import XApiError, XClient
+
+
+APPROVAL_MINUTES = 60
+# Standing, revocable approvals for repetitive non-sending actions. Sending a
+# message is never covered: it always needs its own typed confirmation.
+APPROVAL_SCOPES = {
+    'x_reads': {'title': 'X API reads',
+        'detail': 'Covers bounded discovery runs, Chat unlock reads with one existing-key recovery attempt, '
+                  'conversation syncs (storing verified private messages in the local database, never shared with AI) '
+                  'and controlled-test handle lookups. Each uses your X API credits.'},
+    'ai_share': {'title': 'AI drafting',
+        'detail': 'Covers sharing the displayed public profile, public posts, campaign audience and proposed message '
+                  'with your configured AI provider, up to 5 model calls per generation, using API credits.'},
+}
+
+
+def safe_next(value):
+    """Only allow redirects back to a local path on this app."""
+    value = str(value or '/')
+    if not value.startswith('/') or value.startswith('//') or '\\' in value:
+        return '/'
+    return value
 
 
 def status_label(value):
@@ -83,6 +106,10 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     templates.env.globals['research_gap_labels'] = UNKNOWN_LABELS
     templates.env.filters['label'] = status_label
     templates.env.filters['when'] = format_timestamp
+    templates.env.globals['approval_scopes'] = APPROVAL_SCOPES
+    templates.env.globals['approval_minutes'] = APPROVAL_MINUTES
+    # Approvals are tied to this app process, so a restart always clears them.
+    boot_id = secrets.token_hex(16)
 
     @app.middleware('http')
     async def private_pages(request, call_next):
@@ -96,12 +123,27 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             request.session['chat_owner'] = secrets.token_urlsafe(32)
         return request.session['chat_owner']
 
+    def approvals(request):
+        """Active session approvals as {scope: whole minutes left}."""
+        stored = request.session.get('approvals')
+        active, now = {}, time.time()
+        if isinstance(stored, dict):
+            for scope in APPROVAL_SCOPES:
+                item = stored.get(scope)
+                if (isinstance(item, dict) and item.get('boot') == boot_id
+                        and isinstance(item.get('until'), (int, float)) and item['until'] > now):
+                    active[scope] = max(1, int((item['until'] - now) // 60))
+        return active
+
+    def confirmed(request, form, field, scope):
+        return form.get(field) == 'yes' or scope in approvals(request)
+
     def render(request, template, context=None, status=200):
         if 'csrf' not in request.session:
             request.session['csrf'] = secrets.token_urlsafe(32)
         chat_owner(request)
         return templates.TemplateResponse(request=request, name=template, context={
-            'csrf': request.session['csrf'], **(context or {})}, status_code=status)
+            'csrf': request.session['csrf'], 'approvals': approvals(request), **(context or {})}, status_code=status)
 
     async def checked_form(request):
         form = await request.form()
@@ -127,6 +169,31 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         return render(request, 'home.html', {'campaigns': campaigns, 'candidate_count': count,
             'token_saved': settings.token_path.is_file()})
 
+    @app.post('/approvals')
+    async def grant_approval(request: Request):
+        form = await checked_form(request)
+        scope = str(form.get('scope', ''))
+        if scope not in APPROVAL_SCOPES:
+            raise HTTPException(422, 'Unknown approval.')
+        stored = request.session.get('approvals')
+        stored = dict(stored) if isinstance(stored, dict) else {}
+        stored[scope] = {'boot': boot_id, 'until': time.time() + APPROVAL_MINUTES * 60}
+        request.session['approvals'] = stored
+        return RedirectResponse(safe_next(form.get('next')), status_code=303)
+
+    @app.post('/approvals/revoke')
+    async def revoke_approval(request: Request):
+        form = await checked_form(request)
+        scope = str(form.get('scope', ''))
+        stored = request.session.get('approvals')
+        stored = dict(stored) if isinstance(stored, dict) else {}
+        if scope == 'all':
+            stored = {}
+        else:
+            stored.pop(scope, None)
+        request.session['approvals'] = stored
+        return RedirectResponse(safe_next(form.get('next')), status_code=303)
+
     @app.get('/settings')
     def connection_settings(request: Request):
         return render(request, 'settings.html', {'oauth_configured': settings.oauth_configured,
@@ -136,7 +203,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     @app.post('/chat/unlock')
     async def unlock_chat(request: Request):
         form = await checked_form(request)
-        if form.get('confirm_unlock') != 'yes':
+        if not confirmed(request, form, 'confirm_unlock', 'x_reads'):
             raise HTTPException(422, 'Confirm the bounded X reads and one passcode recovery attempt.')
         pin = bytearray(str(form.get('passcode', '')).encode('utf-8'))
         try:
@@ -170,20 +237,28 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         form = await checked_form(request)
         values = {key: str(form.get(key, '')).strip() for key in ('name', 'handle', 'attestation')}
         try:
-            if form.get('confirm_owned') != 'yes' or form.get('confirm_lookup') != 'yes':
+            if form.get('confirm_owned') != 'yes' or not confirmed(request, form, 'confirm_lookup', 'x_reads'):
                 raise ValueError('Confirm that you control the recipient account and approve one X user lookup.')
             name, handle, attestation = normalize_test_form(**values)
         except ValueError as exc:
             return render(request, 'controlled_test_form.html', {'values': values, 'error': str(exc)}, 422)
+        with sessions() as db:
+            # One controlled test per owned recipient: repeat tests are new revisions in the same campaign.
+            existing = db.scalar(select(Campaign).where(Campaign.is_controlled_test.is_(True),
+                Campaign.source_value == handle).order_by(Campaign.id))
+            if existing:
+                return RedirectResponse(f'/campaigns/{existing.id}/candidates/{existing.test_recipient_id}/draft?existing=handle',
+                                        status_code=303)
         try:
             from starlette.concurrency import run_in_threadpool
-            campaign_id, candidate_id = await run_in_threadpool(create_controlled_campaign,
+            campaign_id, candidate_id, created = await run_in_threadpool(create_controlled_campaign,
                 sessions, app.state.x_client, name, handle, attestation)
         except (ValueError, XApiError) as exc:
             return render(request, 'controlled_test_form.html', {'values': values, 'error': str(exc)}, 422)
         except Exception:
             raise HTTPException(503, 'Could not prepare the controlled test. The lookup may have been billed; no messages were sent.') from None
-        return RedirectResponse(f'/campaigns/{campaign_id}/candidates/{candidate_id}/draft', status_code=303)
+        suffix = '' if created else '?existing=account'
+        return RedirectResponse(f'/campaigns/{campaign_id}/candidates/{candidate_id}/draft{suffix}', status_code=303)
 
     @app.get('/inbox')
     def inbox_overview(request: Request):
@@ -225,7 +300,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     @app.post('/inbox/{recipient_id}/sync')
     async def conversation_sync(request: Request, recipient_id: str):
         form = await checked_form(request)
-        if form.get('confirm_sync') != 'yes':
+        if not confirmed(request, form, 'confirm_sync', 'x_reads'):
             raise HTTPException(422, 'Confirm bounded X reads and local storage of verified private messages before syncing.')
         try:
             from starlette.concurrency import run_in_threadpool
@@ -273,7 +348,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     @app.post('/campaigns/{campaign_id}/discover')
     async def discover(request: Request, campaign_id: int):
         form = await checked_form(request)
-        if form.get('confirm_paid') != 'yes':
+        if not confirmed(request, form, 'confirm_paid', 'x_reads'):
             raise HTTPException(422, 'Confirm API usage before starting discovery.')
         # Synchronous work is delegated to a thread below; requests do not block
         # FastAPI's event loop while X responds.
@@ -402,8 +477,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             campaign = db.get(Campaign, campaign_id)
             is_test = bool(campaign and campaign.is_controlled_test)
         confirmation = f'TEST TO {candidate_id}' if is_test else f'SEND TO {candidate_id}'
-        if (form.get('confirm_send') != confirmation or form.get('confirm_paid') != 'yes'
-                or (is_test and form.get('confirm_controlled') != 'yes')):
+        # One checkbox per send: controlled tests use the ownership wording, outreach the consent wording.
+        if form.get('confirm_send') != confirmation or form.get('confirm_controlled' if is_test else 'confirm_paid') != 'yes':
             raise HTTPException(422, 'Confirm the exact recipient and X API usage before sending.')
         try:
             draft_id = int(str(form.get('draft_id', '0')))
@@ -426,7 +501,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             campaign = db.get(Campaign, campaign_id)
             if campaign and campaign.is_controlled_test:
                 raise HTTPException(409, 'Use the manual controlled-test composer; no AI qualification or fabricated project evidence is needed.')
-        if form.get('confirm_ai') != 'yes':
+        if not confirmed(request, form, 'confirm_ai', 'ai_share'):
             raise HTTPException(422, 'Confirm AI usage before generating a draft.')
         if not settings.llm_configured:
             raise HTTPException(422, 'Configure LLM_API_KEY and LLM_MODEL locally before AI drafting.')

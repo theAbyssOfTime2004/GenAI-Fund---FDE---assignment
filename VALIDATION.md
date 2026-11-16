@@ -30,6 +30,10 @@ Commands from the repository root:
 ```
 
 - Application suite: final handoff rerun passed all 102 tests in 146.135 seconds.
+- UI/UX update (November 16, 2026: progress bar, review filters, session approvals,
+  single controlled-test campaign per recipient): application suite passed all 111
+  tests and the credential-free install check passed. The source archive and
+  WRITEUP.pdf were not regenerated in that run.
 - Shared initial-send ledger: 2 tests passed in this handoff run.
 - Existing Python environment: `pip check` reported no broken requirements.
 - Credential-free install check: temporary SQLite created/upgraded to `0007`;
@@ -47,7 +51,8 @@ Commands from the repository root:
 
 Coverage includes consent/approval gates, stale revisions, newline duplicate
 handling, malicious/unverifiable AI sources, profile/project evidence separation,
-controlled repeats, unknown writes, new-conversation preconditions, key handling,
+controlled repeats, controlled-test campaign reuse, session approval scope/expiry/
+revocation and local-only redirects, unknown writes, new-conversation preconditions, key handling,
 unverified events and reply timestamps. Fake-provider tests are not live delivery
 or provider interoperability evidence.
 

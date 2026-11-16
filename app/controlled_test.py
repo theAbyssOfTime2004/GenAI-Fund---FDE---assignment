@@ -23,6 +23,7 @@ def normalize_test_form(name, handle, attestation):
 
 
 def create_controlled_campaign(sessions, x_client, name, handle, attestation):
+    """Return (campaign_id, recipient_id, created); an owned recipient keeps a single controlled-test campaign."""
     name, handle, attestation = normalize_test_form(name, handle, attestation)
     user = x_client.lookup_test_account(handle)  # One user lookup; no post search.
     if (not isinstance(user, dict) or not numeric_id(user.get('id'))
@@ -39,6 +40,11 @@ def create_controlled_campaign(sessions, x_client, name, handle, attestation):
         candidate.bio = user.get('description') if isinstance(user.get('description'), str) else ''
         candidate.updated_at = utcnow()
         db.flush()
+        existing = db.scalar(select(Campaign).where(Campaign.is_controlled_test.is_(True),
+            Campaign.test_recipient_id == candidate.id).order_by(Campaign.id))
+        if existing:
+            # Same account under a changed handle: reuse its campaign instead of splitting history.
+            return existing.id, candidate.id, False
         campaign = Campaign(name=name, segment='Controlled delivery test between operator-owned accounts. Not a sourcing or investment assessment.',
             source_type='seeds', source_value=handle, is_controlled_test=True,
             test_recipient_id=candidate.id, test_attestation=attestation)
@@ -47,7 +53,7 @@ def create_controlled_campaign(sessions, x_client, name, handle, attestation):
         db.add(CampaignCandidate(campaign_id=campaign.id, candidate_id=candidate.id,
             assessment='Controlled test account', reason='Added directly by handle with operator ownership attestation. No AI or keyword qualification was applied.',
             review_state='shortlisted'))
-        return campaign.id, candidate.id
+        return campaign.id, candidate.id, True
 
 
 def test_gate(db, sender_id, campaign_id, recipient_id, draft_id, digest, reserved_id=None):

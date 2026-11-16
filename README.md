@@ -54,7 +54,8 @@ LLM_BASE_URL=http://127.0.0.1:8000/v1
 Use the actual model ID returned by `http://127.0.0.1:8000/v1/models`. Start Docker
 Desktop and the model container first if using Docker. A hosted provider can
 instead use its HTTPS base URL, API key and model ID. Public evidence and proposed
-message text are shared with that provider only after explicit UI confirmation.
+message text are shared with that provider only after explicit UI confirmation,
+either per generation or through a session approval (see below).
 
 Connect X with the web server stopped (both use port 3000):
 
@@ -71,7 +72,9 @@ authentication or production deployment hardening.
 
 1. Create a campaign with an audience description and topic query or seed handles.
 2. Approve a bounded discovery run. Inspect bio, source posts and preliminary fit
-   signals; shortlist a candidate yourself.
+   signals; shortlist a candidate yourself. Filter the list by review state
+   (All, Unreviewed, Shortlisted, Dismissed); shortlisted people show a
+   **Compose / review message** button.
 3. Generate an AI suggestion, if configured. Assessment separates candidate fit
    from evidence strength. Concrete project work can support a project-specific
    opening; a relevant self-reported role can support exploratory outreach.
@@ -88,6 +91,30 @@ authentication or production deployment hardening.
    retries. Normal outreach permits one initial send per sender/recipient.
 7. Open the conversation and manually sync replies. No automatic follow-ups run.
 
+The message page shows a progress bar for these steps (Shortlist, Save draft,
+Approve, Unlock Chat, Record consent, Send, Track reply) with the next action and
+a link to it. It only reflects stored state; it never enables an action. Longer
+policy explanations are folded under expandable **How … works** sections.
+
+## Session approvals
+
+Repeated non-sending actions can be approved once instead of ticking a box each
+time. A **Session approvals** panel appears on the pages that use them and in
+Settings:
+
+| Approval | Replaces the per-action confirmation for |
+| --- | --- |
+| **X API reads** | Discovery runs, Chat unlock reads and key recovery, conversation sync (including local storage of verified private messages), controlled-test handle lookup |
+| **AI drafting** | Sharing public profile, posts, audience and proposed message with the configured AI provider |
+
+An approval is stored in the signed browser session, covers only its own scope,
+and ends after 60 minutes, when the app restarts, or when you click **Revoke**.
+While it is active, each covered action shows "Covered by your session approval"
+instead of a checkbox; the server still checks the approval on every request.
+Request bounds per action are unchanged. **Sending is never covered:** every send
+still needs the typed `SEND TO`/`TEST TO <recipient ID>` phrase plus one checkbox,
+and recipient consent and ownership attestations stay per recipient.
+
 AI may make mistakes. Source selection is resolved and checked by code; model
 writing and review are additional aids, not proof of truth. The invitation naming
 GenAI Fund is fixed by the app; the human remains responsible for the message.
@@ -96,14 +123,18 @@ GenAI Fund is fixed by the app; the human remains responsible for the message.
 
 Use **Controlled delivery test (my accounts)** on the home page. Enter B's handle
 and attest that you control B. The direct lookup fixes B's account ID and does
-not pretend B qualifies for a campaign. Save and approve a short test message,
+not pretend B qualifies for a campaign. Each owned recipient has a single
+controlled-test campaign: entering a handle that already has one opens the
+existing campaign without an X lookup, and a renamed handle that resolves to the
+same account ID also reuses it. Save and approve a short test message,
 unlock A, record B's consent, and complete the `TEST TO <recipient ID>` confirmation.
 Check B received it, reply from B, then use **Refresh latest** on A's conversation.
 Repeat that refresh without new messages: stored events should not duplicate and
 tracking should remain `replied`.
 
 After an accepted earlier send, a distinct, newly approved controlled test message
-can exercise the same pair again. Reusing a revision/body, an unknown outcome or
+can exercise the same pair again: save and approve a new revision in the same
+campaign rather than creating another one. Reusing a revision/body, an unknown outcome or
 opt-out blocks sending. This does not reset the initial outreach ledger or grant
 ordinary campaign follow-up permission. No third account is required for that
 repeat test; a truly new-recipient live initialization still needs another account.
@@ -155,6 +186,9 @@ and includes input tokens, not just the maximum 6,000 output tokens per attempt.
 | Symptom | Check |
 | --- | --- |
 | Chat locked | Unlock A in Settings again; expiry/restart loses in-memory keys |
+| A confirmation checkbox is missing | A session approval covers it; revoke it in the Session approvals panel to see the checkbox again |
+| Approval disappeared | Session approvals end after 60 minutes or an app restart; approve again |
+| New controlled test opens an older campaign | That recipient already has one; add a new revision there |
 | Send form unavailable | Shortlist, saved approval, separate consent, current unlock and ledger status |
 | AI source selection unverifiable | Inspect sources/model output; retry or write manually; no saved draft is replaced |
 | API 401/402/429 | OAuth/scopes, credits/access or rate limits; do not reset ledgers |

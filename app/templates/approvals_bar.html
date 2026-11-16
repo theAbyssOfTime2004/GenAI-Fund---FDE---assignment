@@ -1,0 +1,15 @@
+{# Session approvals for repetitive, non-sending actions. Expects `scopes`, a list of APPROVAL_SCOPES keys. #}
+{% set here = request.url.path ~ ('?' ~ request.url.query if request.url.query else '') %}
+<section class="approvals" id="approvals" aria-label="Session approvals">
+  <div class="approvals-head"><span class="eyebrow">SESSION APPROVALS</span><span class="help">Approve once instead of ticking every action. Ends after {{ approval_minutes }} minutes, on app restart, or when you revoke it. Sending a message always needs its own confirmation.</span></div>
+  {% for scope in scopes %}{% set info = approval_scopes[scope] %}
+  <div class="approval{% if approvals[scope] %} on{% endif %}">
+    <div class="approval-text"><strong>{{ info.title }}</strong><p class="help">{{ info.detail }}</p></div>
+    <form method="post" action="{{ '/approvals/revoke' if approvals[scope] else '/approvals' }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="scope" value="{{ scope }}"><input type="hidden" name="next" value="{{ here }}">
+      {% if approvals[scope] %}<span class="tag">Approved · {{ approvals[scope] }} min left</span><button class="button secondary" type="submit">Revoke</button>
+      {% else %}<button class="button secondary" type="submit">Approve for {{ approval_minutes }} min</button>{% endif %}
+    </form>
+  </div>
+  {% endfor %}
+</section>

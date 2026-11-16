@@ -2,6 +2,7 @@
 {% block title %}Connection & setup{% endblock %}
 {% block content %}
 <span class="eyebrow">WORKSPACE SETTINGS</span><h1>Connection & setup</h1><p class="lead">Keep account access and paid requests under your control.</p>
+{% with scopes=['x_reads', 'ai_share'] %}{% include "approvals_bar.html" %}{% endwith %}
 <section class="panel"><h2>AI drafting</h2><p>{{ 'Configured' if llm_configured else 'Not configured' }}{% if llm_model %} · {{ llm_model }}{% endif %}</p><p>Set <code>LLM_API_KEY</code> and <code>LLM_MODEL</code> locally, with <code>LLM_BASE_URL</code> for a Chat Completions compatible provider. HTTPS is required except for local HTTP on loopback. For local vLLM without authentication, set <code>LLM_API_KEY=local</code>. Restart after changing configuration. No AI requests are made at startup. Draft generation shares only the displayed public evidence and campaign context after confirmation.</p></section>
 <section class="panel"><h2>X account</h2><dl class="settings-list">
 <div><dt>OAuth app credentials</dt><dd>{{ 'Configured' if oauth_configured else 'Not configured' }}</dd></div>

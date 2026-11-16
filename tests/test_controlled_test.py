@@ -133,6 +133,28 @@ class ControlledTestTests(unittest.TestCase):
         self.assertEqual(self.x.lookup_calls, 0)
         self.assertEqual(self.count(Campaign), 0)
 
+    def test_same_recipient_reuses_its_controlled_test_campaign(self):
+        self.assertEqual(self.create_test().status_code, 303)
+        first = self.url
+        again = self.create_test(name='A to B again')
+        self.assertEqual(again.status_code, 303)
+        self.assertEqual(again.headers['location'], first + '?existing=handle')
+        self.assertEqual((self.x.lookup_calls, self.count(Campaign)), (1, 1))
+        self.assertIn('This recipient already has a controlled test.', self.client.get(again.headers['location']).text)
+        # The same account under a new handle is resolved once, then reuses the campaign.
+        self.x.lookup_result = {'id': '123', 'username': 'new_receiver', 'name': 'My receiver', 'description': ''}
+        renamed = self.create_test(handle='@new_receiver')
+        self.assertEqual(renamed.headers['location'], first + '?existing=account')
+        self.assertEqual((self.x.lookup_calls, self.count(Campaign)), (2, 1))
+
+    def test_controlled_send_needs_only_the_single_ownership_confirmation(self):
+        self.create_test()
+        self.save_approve()
+        self.unlock()
+        self.permission()
+        self.assertEqual(self.send_test(confirm_paid='').status_code, 200)
+        self.assertEqual(self.backend.posts, 1)
+
     def test_lookup_identity_mismatch_creates_no_test_campaign(self):
         self.x.lookup_result = {'id': '456', 'username': 'another_person'}
         self.assertEqual(self.create_test().status_code, 422)
