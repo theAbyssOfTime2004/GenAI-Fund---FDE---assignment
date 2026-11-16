@@ -157,6 +157,15 @@ class SendAttempt(Base):
     is_controlled_test: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class SendResolution(Base):
+    __tablename__ = 'send_resolutions'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    attempt_id: Mapped[int] = mapped_column(ForeignKey('send_attempts.id'), unique=True)
+    evidence: Mapped[str] = mapped_column(Text)
+    original_summary: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ControlledTestSend(Base):
     __tablename__ = 'controlled_test_sends'
     __table_args__ = (
@@ -196,6 +205,7 @@ class ChatEvent(Base):
     sender_id: Mapped[str] = mapped_column(String(30), primary_key=True)
     recipient_id: Mapped[str] = mapped_column(String(30), primary_key=True)
     event_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    api_authenticated: Mapped[bool] = mapped_column(Boolean, default=False)
     event_type: Mapped[str] = mapped_column(String(60))
     author_id: Mapped[str] = mapped_column(String(30), default='')
     message_id: Mapped[str] = mapped_column(String(100), default='')

@@ -9,6 +9,7 @@ import send_ledger
 from app.chat import ChatError, numeric_id
 from app.models import Campaign, CampaignCandidate, ContactPermission, ControlledTestSend, ConversationSetup, Draft, PermissionEvent, SendAttempt, utcnow
 from app.x_client import XApiError
+from app.delivery import prepare_delivery, message_payload, confirmed_response
 
 
 class SendBlocked(ValueError):
@@ -120,14 +121,14 @@ def validate_setup(setup, sender_id, recipient_id):
     return setup
 
 
-def send_approved(sessions, settings, chat_sessions, owner, campaign_id, recipient_id, draft_id, expected_digest, expected_sender_id, allow_new=False, _controlled_initial=False):
+def send_approved(sessions, settings, chat_sessions, owner, campaign_id, recipient_id, draft_id, expected_digest, expected_sender_id, allow_new=False, _controlled_initial=False, allow_unencrypted=False, delivery_route='chat'):
     with sessions() as db:
         campaign = db.get(Campaign, campaign_id)
         is_test = bool(campaign and campaign.is_controlled_test)
     if is_test and not _controlled_initial:
         from app.controlled_test import send_controlled_test
         return send_controlled_test(sessions, settings, chat_sessions, owner, campaign_id, recipient_id,
-                                   draft_id, expected_digest, expected_sender_id, allow_new)
+                                   draft_id, expected_digest, expected_sender_id, allow_new, allow_unencrypted, delivery_route)
     with chat_sessions.lease(owner) as backend:
         sender_id = backend.sender_id
         if sender_id != expected_sender_id:
@@ -141,14 +142,11 @@ def send_approved(sessions, settings, chat_sessions, owner, campaign_id, recipie
         try:
             if send_ledger.existing(ledger, sender_id, recipient_id):
                 raise SendBlocked('The shared CLI/web ledger already records this recipient. Send blocked; inspect X manually.')
-            prepared = backend.prepare(recipient_id, body, allow_new=True) if allow_new else backend.prepare(recipient_id, body)
+            prepared = prepare_delivery(backend, recipient_id, body, allow_new, allow_unencrypted, delivery_route)
             # prepare() performs reads and local crypto only, never API writes.
             if not chat_sessions.status(owner)['unlocked']:
                 raise ChatError('Chat session expired during preparation. No message was sent.')
-            required = ('message_id', 'encoded_message_create_event', 'encoded_message_event_signature', 'xdk_version')
-            if not isinstance(prepared, dict) or any(not isinstance(prepared.get(key), str) or not prepared[key] for key in required):
-                raise ChatError('Encrypted payload is incomplete. No message was sent.')
-            payload = {key: prepared[key] for key in required}
+            payload = message_payload(prepared, body, allow_unencrypted)
             setup = prepared.get('conversation_setup')
             if setup is not None:
                 if not allow_new:
@@ -231,8 +229,7 @@ def send_approved(sessions, settings, chat_sessions, owner, campaign_id, recipie
                     return attempt_id
             try:
                 response = (backend.transmit_new(conversation_id, payload) if setup_id else backend.transmit(recipient_id, payload))
-                if (not isinstance(response, dict) or response.get('errors')
-                        or not response.get('data', {}).get('encoded_message_event')):
+                if not confirmed_response(response,payload,sender_id,recipient_id):
                     raise ChatError('X did not confirm acceptance.')
             except Exception as exc:
                 with sessions.begin() as db:
@@ -243,7 +240,12 @@ def send_approved(sessions, settings, chat_sessions, owner, campaign_id, recipie
             with sessions.begin() as db:
                 attempt = db.get(SendAttempt, attempt_id)
                 attempt.status = 'accepted'
-                attempt.summary = 'X API accepted the encrypted message. Delivery and read status are not confirmed. Check the recipient account in X.'
+                if payload.get('transport')=='direct_message':
+                    snapshot=json.loads(attempt.permission_snapshot);snapshot['remote_ack']=response['data']
+                    attempt.permission_snapshot=json.dumps(snapshot)
+                    attempt.message_id=response['data']['dm_event_id']
+                mode = 'unencrypted message request' if 'content' in payload else 'encrypted message'
+                attempt.summary = f'X API accepted the {mode}. Delivery and read status are not confirmed. Check the recipient account in X.'
             with ledger:
                 ledger.execute('UPDATE test_sends SET status=? WHERE sender=? AND recipient=?',
                                ('accepted', sender_id, recipient_id))

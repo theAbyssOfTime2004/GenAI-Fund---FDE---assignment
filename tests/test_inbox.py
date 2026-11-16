@@ -103,6 +103,60 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(self.count(), 2)
         self.assertEqual(self.record()[1].status, 'complete')
 
+    def test_dm_source_cannot_resume_a_chat_cursor(self):
+        self.unlock()
+        self.responses={None:page([event('1')],'a'),'a':page([], 'b'),'b':page([], 'next')}
+        self.sync()
+        before=list(self.calls)
+        self.backend.begin_dm_sync=self.backend.begin_sync
+        self.backend.read_dm_page=self.backend.read_page
+        self.assertEqual(self.sync('continue',source='dm').status_code,409)
+        self.assertEqual(self.calls,before)
+        self.assertEqual(self.sync(source='dm').status_code,200)
+        self.assertEqual(self.calls,before+before)
+        self.assertEqual(self.sync('continue',source='chat').status_code,409)
+
+    def test_dm_request_defaults_to_chat_history_and_tracks_a_chat_reply(self):
+        self.unlock()
+        self.permission()
+        self.backend.delivery_mode = lambda recipient: 'unencrypted'
+        self.backend.response = {'data': {'dm_conversation_id': '123-999', 'dm_event_id': '456'}}
+        self.assertEqual(self.send(allow_unencrypted='yes', delivery_route='dm').status_code, 200)
+        self.assertEqual(self.attempt().message_id, '456')
+        self.assertIn('value="chat" selected', self.client.get('/inbox/123').text)
+        self.responses = {None: page([event('chat-reply', at=utcnow() + timedelta(seconds=1))])}
+        self.assertEqual(self.sync().status_code, 200)
+        self.assertEqual(self.begins, 1)
+        self.assertEqual(self.tracking()['status'], 'replied')
+
+    def test_api_plaintext_sync_does_not_downgrade_signature_verification(self):
+        self.unlock()
+        self.responses={None:page([event('same',body='Signature verified text')])}
+        self.sync()
+        incoming=event('same',body='Weaker API text',verified=False)
+        incoming['api_authenticated']=True
+        self.responses={None:page([incoming])}
+        self.sync()
+        with self.app.state.sessions() as db:
+            stored=db.get(ChatEvent,('999','123','same'))
+            self.assertTrue(stored.verified)
+            self.assertEqual(stored.body,'Signature verified text')
+
+    def test_api_authenticated_plain_reply_tracks_and_is_labeled_without_signature_claim(self):
+        self.unlock();self.permission();self.send()
+        incoming=event('plain',body='PLAINTEXT REPLY',verified=False,at=utcnow()+timedelta(seconds=1))
+        incoming['api_authenticated']=True
+        self.responses={None:page([incoming])}
+        self.sync()
+        self.assertEqual(self.tracking()['status'],'replied')
+        with self.app.state.sessions() as db:
+            stored=db.get(ChatEvent,('999','123','plain'))
+            self.assertFalse(stored.verified)
+            self.assertTrue(stored.api_authenticated)
+        text=self.client.get('/inbox/123').text
+        self.assertIn('API-authenticated plaintext; not end-to-end encrypted',text)
+        self.assertIn('PLAINTEXT REPLY',text)
+
     def test_bad_verification_never_stores_text_and_retry_can_fill_same_event(self):
         self.unlock()
         self.responses = {None: page([event('1', body='UNVERIFIED-PRIVATE-TEXT', verified=False)], failures=1)}

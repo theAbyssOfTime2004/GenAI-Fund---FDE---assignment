@@ -86,7 +86,7 @@ def attention_items(db, sender_id=None):
 
     # 3. Replies waiting for a human answer: the latest verified message came from the recipient.
     latest_message = {}
-    for event in (row for row in account_rows(ChatEvent) if row.verified and row.event_type == 'Message'):
+    for event in (row for row in account_rows(ChatEvent) if (row.verified or row.api_authenticated) and row.event_type == 'Message'):
         if event.occurred_at is None:
             continue
         key = (event.sender_id, event.recipient_id)

@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 import send_ledger
 from app.chat import ChatError, numeric_id
 from app.drafting import normalize_body
-from app.models import Campaign, CampaignCandidate, Candidate, ControlledTestSend, SendAttempt, utcnow
+from app.models import Campaign, CampaignCandidate, Candidate, ControlledTestSend, SendAttempt, SendResolution, utcnow
 from app.sending import SendBlocked, body_digest, check_send, send_approved
 from app.x_client import XApiError
 
@@ -61,8 +61,11 @@ def test_gate(db, sender_id, campaign_id, recipient_id, draft_id, digest, reserv
     if not campaign or not campaign.is_controlled_test or campaign.test_recipient_id != recipient_id:
         raise SendBlocked('A controlled test can only target its recorded owned recipient.')
     initial = db.scalar(select(SendAttempt).where(SendAttempt.sender_id == sender_id, SendAttempt.recipient_id == recipient_id))
-    if initial and initial.status != 'accepted':
+    resolved = initial and initial.status == 'blocked' and db.scalar(select(SendResolution.id).where(SendResolution.attempt_id == initial.id))
+    if initial and initial.status != 'accepted' and not resolved:
         raise SendBlocked('An earlier send is unresolved or blocked. Inspect X; controlled tests cannot bypass it.')
+    if resolved and initial.draft_id == draft_id:
+        raise SendBlocked('The resolved test revision is still reserved. Save and approve a distinct new test message.')
     draft, permission = check_send(db, sender_id, campaign_id, recipient_id, draft_id, digest, initial.id if initial else None)
     prior_tests = db.scalars(select(ControlledTestSend).where(ControlledTestSend.sender_id == sender_id,
         ControlledTestSend.recipient_id == recipient_id)).all()
@@ -76,7 +79,7 @@ def test_gate(db, sender_id, campaign_id, recipient_id, draft_id, digest, reserv
     return draft, permission, campaign
 
 
-def send_controlled_test(sessions, settings, manager, owner, campaign_id, recipient_id, draft_id, digest, expected_sender, allow_new):
+def send_controlled_test(sessions, settings, manager, owner, campaign_id, recipient_id, draft_id, digest, expected_sender, allow_new, allow_unencrypted=False, delivery_route='chat'):
     with manager.lease(owner) as backend:
         sender = backend.sender_id
         if sender != expected_sender:
@@ -91,8 +94,8 @@ def send_controlled_test(sessions, settings, manager, owner, campaign_id, recipi
                 # send path, including optional new conversation provisioning.
                 ledger.close()
                 return send_approved(sessions, settings, manager, owner, campaign_id, recipient_id,
-                    draft_id, digest, sender, allow_new, _controlled_initial=True)
-            if prior[0] != 'accepted':
+                    draft_id, digest, sender, allow_new, _controlled_initial=True, allow_unencrypted=allow_unencrypted,delivery_route=delivery_route)
+            if prior[0] not in ('accepted','not_sent'):
                 raise SendBlocked('Shared ledger contains an unresolved prior send. A controlled test cannot bypass it.')
             if ledger.execute('SELECT 1 FROM controlled_test_sends WHERE sender=? AND recipient=? AND status=?',
                               (sender, recipient_id, 'unknown')).fetchone():
@@ -105,12 +108,11 @@ def send_controlled_test(sessions, settings, manager, owner, campaign_id, recipi
                 raise SendBlocked('This repeats the prior accepted message. Write and approve a distinct controlled test message.')
             # Accepted prior sends require an existing verified conversation;
             # controlled follow-up tests never rotate/reinitialize its keys.
-            prepared = backend.prepare(recipient_id, body)
-            required = ('message_id', 'encoded_message_create_event', 'encoded_message_event_signature', 'xdk_version')
-            if (not isinstance(prepared, dict) or 'conversation_setup' in prepared
-                    or any(not isinstance(prepared.get(key), str) or not prepared[key] for key in required)):
+            from app.delivery import prepare_delivery, message_payload, confirmed_response
+            prepared = prepare_delivery(backend, recipient_id, body, allow_unencrypted=allow_unencrypted,delivery_route=delivery_route)
+            if not isinstance(prepared, dict) or 'conversation_setup' in prepared:
                 raise ChatError('Expected an existing verified conversation and encrypted message, without key changes.')
-            payload = {key: prepared[key] for key in required}
+            payload = message_payload(prepared, body, allow_unencrypted)
             if not manager.status(owner)['unlocked']:
                 raise ChatError('Chat session expired during test preparation. No message was sent.')
             try:
@@ -151,8 +153,7 @@ def send_controlled_test(sessions, settings, manager, owner, campaign_id, recipi
                 return attempt_id
             try:
                 response = backend.transmit(recipient_id, payload)
-                if (not isinstance(response, dict) or response.get('errors')
-                        or not response.get('data', {}).get('encoded_message_event')):
+                if not confirmed_response(response,payload,sender,recipient_id):
                     raise ChatError('X did not confirm message acceptance.')
             except Exception as exc:
                 with sessions.begin() as db:
@@ -162,6 +163,10 @@ def send_controlled_test(sessions, settings, manager, owner, campaign_id, recipi
             with sessions.begin() as db:
                 attempt = db.get(ControlledTestSend, attempt_id)
                 attempt.status = 'accepted'
+                if payload.get('transport')=='direct_message':
+                    snapshot=json.loads(attempt.permission_snapshot);snapshot['remote_ack']=response['data']
+                    attempt.permission_snapshot=json.dumps(snapshot)
+                    attempt.message_id=response['data']['dm_event_id']
                 attempt.summary = 'X accepted this separately approved controlled test. Delivery/read not confirmed; sync to check for a verified reply.'
             send_ledger.accept_controlled(ledger, sender, recipient_id, operation)
             return attempt_id

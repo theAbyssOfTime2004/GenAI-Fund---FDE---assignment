@@ -17,6 +17,9 @@ def open_ledger(path):
         message_id TEXT NOT NULL, payload TEXT NOT NULL, text TEXT NOT NULL,
         status TEXT NOT NULL, approved_at REAL NOT NULL,
         PRIMARY KEY (sender, recipient, operation))''')
+    db.execute('''CREATE TABLE IF NOT EXISTS send_resolutions (
+        sender TEXT NOT NULL, recipient TEXT NOT NULL, message_id TEXT NOT NULL,
+        evidence TEXT NOT NULL, resolved_at REAL NOT NULL, PRIMARY KEY (sender,recipient))''')
     db.commit()
     return db
 
@@ -32,7 +35,10 @@ def reserve_controlled(db, sender, recipient, operation, payload, message_text):
         with db:
             db.execute('BEGIN IMMEDIATE')
             prior = existing(db, sender, recipient)
-            if not prior or prior[0] != 'accepted':
+            resolved = prior and prior[0] == 'not_sent' and db.execute(
+                'SELECT 1 FROM send_resolutions WHERE sender=? AND recipient=? AND message_id=?',
+                (sender,recipient,prior[1])).fetchone()
+            if not prior or (prior[0] != 'accepted' and not resolved):
                 raise ValueError('A prior accepted send is required for a controlled follow-up test.')
             if prior[1] == payload['message_id'] or db.execute(
                     'SELECT 1 FROM controlled_test_sends WHERE sender=? AND recipient=? AND message_id=?',
@@ -54,6 +60,17 @@ def accept_controlled(db, sender, recipient, operation):
     with db:
         db.execute('UPDATE controlled_test_sends SET status=? WHERE sender=? AND recipient=? AND operation=?',
                    ('accepted', sender, recipient, operation))
+
+
+def resolve_no_dm(db, sender, recipient, message_id, evidence):
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        prior=existing(db,sender,recipient)
+        if not prior or prior[1] != message_id or prior[0] not in ('unknown','not_sent'):
+            raise ValueError('Shared reservation changed; resolution refused.')
+        db.execute('INSERT OR IGNORE INTO send_resolutions VALUES (?,?,?,?,?)',
+                   (sender,recipient,message_id,evidence,time.time()))
+        db.execute('UPDATE test_sends SET status=? WHERE sender=? AND recipient=?',('not_sent',sender,recipient))
 
 
 def reserve(db, sender, recipient, payload, message_text=TEST_TEXT):

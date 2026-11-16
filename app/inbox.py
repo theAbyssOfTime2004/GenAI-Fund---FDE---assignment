@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 
-from sqlalchemy import select
+from sqlalchemy import select, or_
 from sqlalchemy.exc import IntegrityError
 
 from app.chat import ChatError
@@ -10,9 +10,11 @@ from app.models import Candidate, ChatEvent, ControlledTestSend, Conversation, S
 from app.x_client import XApiError
 
 
-def sync_conversation(sessions, manager, owner, recipient_id, expected_sender, mode):
+def sync_conversation(sessions, manager, owner, recipient_id, expected_sender, mode, source='chat'):
     if mode not in ('latest', 'continue'):
         raise ChatError('Choose refresh latest or continue history.')
+    if source not in ('chat','dm'):
+        raise ChatError('Choose Chat or Direct Messages history.')
     with manager.lease(owner) as backend:
         sender_id = backend.sender_id
         if sender_id != expected_sender:
@@ -30,7 +32,11 @@ def sync_conversation(sessions, manager, owner, recipient_id, expected_sender, m
                 if mode == 'continue' and not conversation.next_token:
                     raise ChatError('No pending history cursor. Refresh latest first.')
                 token = conversation.next_token if mode == 'continue' else None
-                seen = json.loads(conversation.seen_tokens) if mode == 'continue' else []
+                stored_seen=json.loads(conversation.seen_tokens)
+                stored_source='dm' if stored_seen and stored_seen[0]=='@source:dm' else 'chat'
+                if mode=='continue' and source!=stored_source:
+                    raise ChatError('History source changed. Use Refresh latest instead of continuing another source cursor.')
+                seen = [v for v in stored_seen if v!='@source:dm'] if mode == 'continue' else []
                 run = SyncRun(sender_id=sender_id, recipient_id=recipient_id, mode=mode, status='running')
                 db.add(run)
                 db.flush()
@@ -39,14 +45,15 @@ def sync_conversation(sessions, manager, owner, recipient_id, expected_sender, m
         except IntegrityError:
             raise ChatError('A sync is already running for this account and conversation.') from None
         try:
-            backend.begin_sync(recipient_id)  # Identity + signing keys, no writes to X.
+            if source=='dm':backend.begin_dm_sync(recipient_id)
+            else:backend.begin_sync(recipient_id)  # Identity + signing keys, no writes to X.
             for _ in range(3):
                 if not manager.status(owner)['unlocked']:
                     raise ChatError('Chat session expired during sync. Saved pages were kept.')
                 key = token or ''
                 if key in seen:
                     raise ChatError('A repeated cursor was detected. Refresh latest to start a new scan; stored events were kept.')
-                page = backend.read_page(recipient_id, token)
+                page = backend.read_dm_page(recipient_id, token) if source=='dm' else backend.read_page(recipient_id, token)
                 events, next_token, failures = page['events'], page['next_token'], page['failures']
                 if not isinstance(events, list) or len(events) > 10:
                     raise ChatError('Conversation page exceeded the approved event budget.')
@@ -59,33 +66,36 @@ def sync_conversation(sessions, manager, owner, recipient_id, expected_sender, m
                         event_id = event['id']
                         existing = db.get(ChatEvent, (sender_id, recipient_id, event_id))
                         verified = event.get('verified') is True and event.get('author_id') in (sender_id, recipient_id)
+                        api_authenticated = event.get('api_authenticated') is True and event.get('author_id') in (sender_id,recipient_id)
+                        trusted=verified or api_authenticated
                         if existing is None:
                             existing = ChatEvent(sender_id=sender_id, recipient_id=recipient_id, event_id=event_id)
                             db.add(existing)
                             run.events_added += 1
                         # A later successful key recovery can fill an unresolved
                         # event. A later failed read must not erase verified text.
-                        if verified or not existing.verified:
+                        if verified or (api_authenticated and not existing.verified) or not (existing.verified or existing.api_authenticated):
                             existing.event_type = event['event_type']
                             existing.verified = verified
-                            existing.author_id = event.get('author_id', '') if verified else ''
-                            existing.message_id = event.get('message_id', '') if verified else ''
-                            existing.body = event.get('body', '') if verified and event['event_type'] == 'Message' else ''
-                            existing.occurred_at = event.get('occurred_at') if verified else None
+                            existing.api_authenticated = api_authenticated and not verified
+                            existing.author_id = event.get('author_id', '') if trusted else ''
+                            existing.message_id = event.get('message_id', '') if trusted else ''
+                            existing.body = event.get('body', '') if trusted and event['event_type'] == 'Message' else ''
+                            existing.occurred_at = event.get('occurred_at') if trusted else None
                     run.pages_read += 1
                     conversation.last_synced_at = utcnow()
                     if failures or loop:
                         # Keep the cursor at the unresolved page, including on
                         # the first page of a deliberately restarted latest scan.
                         conversation.next_token = token
-                        conversation.seen_tokens = json.dumps(seen)
+                        conversation.seen_tokens = json.dumps((['@source:dm'] if source=='dm' else [])+seen)
                         conversation.sync_status = run.status = 'needs_attention'
                         run.summary = ('Repeated pagination cursor. Valid events were kept; the scan did not advance.' if loop else
                             'Some events or signatures could not be verified. Only verified text was saved; cursor did not advance past this page.')
                         return
                     seen.append(key)
                     conversation.next_token = next_token
-                    conversation.seen_tokens = json.dumps(seen)
+                    conversation.seen_tokens = json.dumps((['@source:dm'] if source=='dm' else [])+seen)
                     conversation.sync_status = run.status = 'complete' if next_token is None else 'partial'
                     run.summary = ('Reached the end of this API history scan. Refresh latest later for new messages.' if next_token is None else
                                    'Page budget reached or more history remains. Continue history to read the next bounded batch.')
@@ -119,7 +129,7 @@ def tracking_status(db, sender_id, recipient_id):
     if test_attempt and (not attempt or as_utc(test_attempt.created_at) > as_utc(attempt.created_at)):
         attempt = test_attempt
     messages = db.scalars(select(ChatEvent).where(ChatEvent.sender_id == sender_id,
-        ChatEvent.recipient_id == recipient_id, ChatEvent.verified.is_(True), ChatEvent.event_type == 'Message')).all()
+        ChatEvent.recipient_id == recipient_id, or_(ChatEvent.verified.is_(True),ChatEvent.api_authenticated.is_(True)), ChatEvent.event_type == 'Message')).all()
     incoming = [event for event in messages if event.author_id == recipient_id]
     outbound = next((event for event in messages if attempt and event.author_id == sender_id
                      and event.message_id == attempt.message_id), None)

@@ -26,6 +26,7 @@ from app.llm import LLMClient, UNKNOWN_LABELS
 from app.models import utcnow, Campaign, CampaignCandidate, Candidate, ChatEvent, ContactPermission, ControlledTestSend, Conversation, ConversationSetup, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt, SyncRun
 from app.sending import SendBlocked, body_digest, record_permission, send_approved
 from app.x_client import XApiError, XClient
+from app.resolution import resolve_denied_setup
 
 
 APPROVAL_MINUTES = 60
@@ -340,7 +341,10 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             links = db.scalars(select(CampaignCandidate).where(CampaignCandidate.candidate_id == recipient_id)).all()
         return render(request, 'conversation.html', {'chat': chat, 'candidate': candidate,
             'conversation': conversation, 'events': events, 'runs': runs, 'tracking': tracking,
-            'permission': permission, 'campaign_links': links})
+            'permission': permission, 'campaign_links': links,
+            # A DM request can become a Chat conversation after acceptance.
+            # Its replies may be absent from the legacy DM history endpoint.
+            'default_source': 'chat'})
 
     @app.post('/inbox/{recipient_id}/sync')
     async def conversation_sync(request: Request, recipient_id: str):
@@ -350,7 +354,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         try:
             from starlette.concurrency import run_in_threadpool
             await run_in_threadpool(sync_conversation, sessions, chat_manager, chat_owner(request), recipient_id,
-                                    str(form.get('sender_id', '')), str(form.get('mode', '')))
+                                    str(form.get('sender_id', '')), str(form.get('mode', '')),str(form.get('source','chat')))
         except ChatError as exc:
             raise HTTPException(409, str(exc)) from None
         except Exception:
@@ -545,6 +549,20 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
                 raise SendBlocked('Sender changed. Reload before recording permission.')
             record_permission(sessions, backend.sender_id, candidate_id, status, evidence, controlled)
 
+    @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/resolve-key-denial')
+    async def resolve_key_denial(request: Request, campaign_id: int, candidate_id: str):
+        form=await checked_form(request)
+        if form.get('confirm_resolution') != f'RESOLVE NO DM {candidate_id}' or form.get('confirm_no_dm') != 'yes':
+            raise HTTPException(422,'Confirm receiver inspection, bounded reads and the exact account pair.')
+        try:
+            from starlette.concurrency import run_in_threadpool
+            with campaign_operation(campaign_id):
+                await run_in_threadpool(resolve_denied_setup,sessions,settings,chat_manager,chat_owner(request),
+                    campaign_id,candidate_id,str(form.get('sender_id','')),str(form.get('evidence','')))
+        except (ChatError,SendBlocked,ValueError) as exc:
+            raise HTTPException(409,str(exc)) from None
+        return RedirectResponse(f'/campaigns/{campaign_id}/candidates/{candidate_id}/draft',status_code=303)
+
     @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/send')
     async def send_message(request: Request, campaign_id: int, candidate_id: str):
         form = await checked_form(request)
@@ -562,7 +580,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             with campaign_operation(campaign_id):
                 await run_in_threadpool(send_approved, sessions, settings, chat_manager, chat_owner(request),
                     campaign_id, candidate_id, draft_id, str(form.get('body_digest', '')), str(form.get('sender_id', '')),
-                    form.get('allow_new') == 'yes')
+                    form.get('allow_new') == 'yes', allow_unencrypted=form.get('allow_unencrypted') == 'yes',
+                    delivery_route=str(form.get('delivery_route','chat')))
         except HTTPException:
             raise
         except (ChatError, SendBlocked) as exc:
