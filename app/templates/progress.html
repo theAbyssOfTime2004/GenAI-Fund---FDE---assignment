@@ -1,0 +1,39 @@
+{# Outreach progress for one candidate. Derived only from data already on the draft page; it never enables an action. #}
+{% set own_attempts = ((attempts + test_attempts)|selectattr('draft_id', 'equalto', draft.id)|list if draft else []) if campaign.is_controlled_test else attempts %}
+{% set sent = own_attempts|selectattr('status', 'equalto', 'accepted')|list %}
+{% set send_unknown = (attempts + test_attempts)|selectattr('status', 'equalto', 'unknown')|list %}
+{% set steps = [
+  {'label': 'Shortlist', 'done': link.review_state == 'shortlisted', 'href': '/campaigns/' ~ campaign.id,
+   'hint': 'Shortlist this person on the campaign page before composing.'},
+  {'label': 'Save draft', 'done': draft is not none, 'href': '#compose',
+   'hint': 'Write or generate a message, then save it as a revision.'},
+  {'label': 'Approve', 'done': draft is not none and draft.status == 'approved', 'href': '#compose',
+   'hint': 'Read the saved revision below the message box and approve that exact text.'},
+  {'label': 'Unlock Chat', 'done': chat.unlocked, 'href': '/settings#chat',
+   'hint': 'Unlock sender A with its Chat passcode in Settings (lasts up to 10 minutes).'},
+  {'label': 'Record consent', 'done': permission is not none and permission.status == 'consented', 'href': '#send',
+   'hint': 'Record how the recipient agreed to be contacted.'},
+  {'label': 'Send', 'done': sent|length > 0, 'href': '#send',
+   'hint': 'Type the confirmation phrase and send the approved revision.'},
+  {'label': 'Track reply', 'done': false, 'href': '/inbox/' ~ candidate.id,
+   'hint': 'Check the recipient on X, then sync the conversation in Inbox.'},
+] %}
+{% set ns = namespace(current=none) %}
+{% for step in steps %}{% if ns.current is none and not (step.done or (sent and loop.index < 7)) %}{% set ns.current = loop.index0 %}{% endif %}{% endfor %}
+<nav class="progress" aria-label="Outreach progress">
+  <ol>
+  {% for step in steps %}
+    {% set is_done = step.done or (sent and loop.index < 7) %}
+    <li class="{{ 'done' if is_done else ('current' if loop.index0 == ns.current else '') }}"{% if loop.index0 == ns.current %} aria-current="step"{% endif %}>
+      <span class="step-dot" aria-hidden="true">{{ '✓' if is_done else loop.index }}</span>
+      <span class="step-label">{{ step.label }}<span class="sr-only">{{ ' (done)' if is_done else (' (current step)' if loop.index0 == ns.current else '') }}</span></span>
+    </li>
+  {% endfor %}
+  </ol>
+  {% if send_unknown %}
+  <p class="progress-next error"><strong>Blocked:</strong> an earlier send has an unknown outcome. Inspect X; do not retry.</p>
+  {% elif ns.current is not none %}
+  {% set next = steps[ns.current] %}
+  <p class="progress-next"><strong>Next:</strong> {{ next.hint }} <a href="{{ next.href }}">Go there →</a></p>
+  {% endif %}
+</nav>

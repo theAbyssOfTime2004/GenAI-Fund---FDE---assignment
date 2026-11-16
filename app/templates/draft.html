@@ -12,7 +12,7 @@
 <label class="checkbox"><input type="checkbox" name="confirm_ai" value="yes" required><span>I approve sharing this public profile, public posts, campaign audience and proposed message with my configured AI provider for up to 5 model calls, using API credits. A successful result creates an unsaved suggestion. Read or edit it, then Save revision. Save any current manual edits before generating again.</span></label>
 <button class="button" type="submit" {% if link.review_state != 'shortlisted' or (not evidence and not candidate.bio) %}disabled{% endif %}>Generate draft</button></form>
 {% else %}<p>AI is not configured. Set <code>LLM_API_KEY</code>, <code>LLM_MODEL</code> and optionally <code>LLM_BASE_URL</code> in your local <code>.env</code>, then restart. Manual drafting is available below.</p>{% endif %}
-{% if generations %}<p class="notice {% if generations[0].status in ['failed', 'conflict', 'interrupted'] %}error{% endif %}"><strong>Latest AI attempt: {{ generations[0].status|label }}</strong><br>{{ generations[0].summary or 'Generation is running. Refresh for the result.' }}</p>{% endif %}
+{% if generations %}<p class="notice {% if generations[0].status in ['failed', 'conflict', 'interrupted'] %}error{% endif %}" role="status"><strong>Latest AI attempt: {{ generations[0].status|label }}</strong><br>{{ generations[0].summary or 'Generation is running. Refresh for the result.' }}</p>{% endif %}
 </section>
 {% if generations %}{% with assessment=generations[0].display_result %}{% include "assessment.html" %}{% endwith %}{% endif %}
 {% endif %}

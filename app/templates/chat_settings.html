@@ -1,4 +1,4 @@
-<section class="panel"><h2>Chat session</h2>
+<section class="panel" id="chat"><h2>Chat session</h2>
 {% if chat.unlocked %}<p class="notice">Unlocked for sender account <strong>{{ chat.sender_id }}</strong> · {{ chat.seconds_left }} seconds remaining.</p><form method="post" action="/chat/lock"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="button secondary">Lock Chat now</button></form>
 {% else %}<p>Unlock your existing Chat keys for 10 minutes in this browser. Keys remain in memory and are locked at expiry or app shutdown. Your passcode is not saved. No account identity keys are created, reset or exported.</p>
 <p class="help">Requires Chat SDK 0.7.2. If missing, install using the app's Python: <code>python -m pip install -r requirements-chat.txt</code>. Run one local app process; do not run CLI sends or token refresh alongside the web app.</p>
