@@ -6,8 +6,11 @@ and tracking a Chat message sent on a recorded contact basis, plus the reply. SQ
 
 Live checks completed: discovery, a message from owned account A to owned account
 B, B receiving and replying, verified reply sync, and a second refresh returning
-zero new events. **New-conversation initialization has automated and native SDK
-checks, but has not been tested on a new real recipient.** See [VALIDATION.md](VALIDATION.md).
+zero new events. A new owned recipient C, not following A, received a first
+message request through the Direct Messages API in **Requests → Other**, accepted
+it and replied; Chat sync showed `replied` and a repeat sync added zero events.
+Encrypted key initialization to that recipient was denied; the successful request
+used an explicitly approved unencrypted route. See [VALIDATION.md](VALIDATION.md).
 
 ## Prerequisites
 
@@ -15,8 +18,10 @@ checks, but has not been tested on a new real recipient.** See [VALIDATION.md](V
 - Your own X developer app, OAuth client ID/secret, API access and sufficient credits.
   Register callback `http://127.0.0.1:3000/auth/x/callback`. Requested scopes:
   `tweet.read users.read dm.read dm.write offline.access`.
-- For Chat: sender A already has Chat keys and knows A's passcode. Recipient B must
-  have usable public Chat keys. B's passcode is not required. Use owned/test
+- For Chat: sender A already has Chat keys and knows A's passcode. Encrypted delivery requires recipient Chat keys and eligibility. If X reports
+  `receives_your_chat=unencrypted`, an explicitly approved message request can use
+  the Direct Messages API without recipient keys or conversation-key setup.
+  `none` blocks sending. B's passcode is not required. Use owned/test
   accounts or recipients who have agreed to contact.
 - Optional AI: a Chat Completions compatible endpoint supporting the requested
   structured JSON responses. Tested locally with vLLM, model alias `qwen3-4b`
@@ -64,7 +69,7 @@ Connect X with the web server stopped (both use port 3000):
 .\.venv\Scripts\python.exe run.py
 ```
 
-Open `http://127.0.0.1:3000`. Startup creates/migrates SQLite to revision `0009`
+Open `http://127.0.0.1:3000`. Startup creates/migrates SQLite to revision `0010`
 without calling X or AI. Keep this prototype on loopback; it has no multi-user
 authentication or production deployment hardening.
 
@@ -98,10 +103,14 @@ authentication or production deployment hardening.
      recorded explicit consent; previous send reservations still block repeats.
    Shortlisting, draft approval, an open inbox or a follow are not a contact basis
    by themselves.
-6. Confirm the recipient and approved revision in the send form. If no conversation
-   exists, explicitly opt into initializing one. Unknown send outcomes block
-   retries. Normal outreach permits one initial send per sender/recipient.
-7. Open the conversation and manually sync replies. No automatic follow-ups run.
+6. Confirm the recipient and approved revision in the send form. For an eligible
+   new encrypted conversation, explicitly opt into key initialization. An
+   unencrypted request needs its separate approval; choose **Direct Messages API**
+   for a message request. Unknown send outcomes block retries. Normal outreach
+   permits one initial send per sender/recipient.
+7. The recipient may need to open **Requests → Other** in X and accept the
+   request. Open the app conversation and sync using **Chat API**, including
+   replies after request acceptance. No automatic follow-ups run.
 
 The message page shows a progress bar for these steps (Shortlist, Save draft,
 Approve, Unlock Chat, Contact basis, Send, Track reply) with the next action and
@@ -188,7 +197,8 @@ repeat test; a truly new-recipient live initialization still needs another accou
 
 Sync reads at most three pages of ten events plus sender/recipient key metadata.
 **Continue history** resumes a saved cursor; **Refresh latest** starts a new scan.
-Only verified text messages are stored. `replied` requires a verified text message
+Stored text is either signature-verified encrypted Chat or API-authenticated
+plaintext, with separate labels. `replied` requires an authenticated text message
 from B after the tracked send; earlier messages, A's messages, reactions, edits,
 system events and unknown timestamps do not count. API acceptance is not a read
 or delivery receipt. End of scan does not prove every historical event is exposed.
@@ -213,8 +223,10 @@ not an atomic lock against another X client creating the conversation concurrent
 | Controlled recipient lookup | One user lookup |
 | AI suggestion | Up to 5 model calls, each capped at 1,200 output tokens |
 | Chat unlock | Sender/recipient-independent sender metadata/key recovery reads |
-| Existing-conversation send | Up to 3 metadata reads and one message write |
-| New-conversation send | Up to 6 metadata reads and two writes |
+| Existing encrypted-conversation send | Up to 4 metadata/history reads and one message write |
+| New encrypted-conversation send | Up to 8 metadata/history reads and two writes |
+| Unencrypted message request | Up to 3 metadata reads and one message write |
+| Owned-test denied-key review | Up to 3 metadata/history reads; no message/key writes |
 | Conversation sync | Up to 5 resource requests; at most 30 events |
 
 Bounds are not dollar spending caps. As checked on November 16, 2026, X lists
@@ -238,7 +250,10 @@ and includes input tokens, not just the maximum 6,000 output tokens per attempt.
 | Send form unavailable | Shortlist, saved approval, recorded contact basis (consent or first outreach), current unlock and ledger status |
 | AI source selection unverifiable | Inspect sources/model output; retry or write manually; no saved draft is replaced |
 | API 401/402/429 | OAuth/scopes, credits/access or rate limits; do not reset ledgers |
-| Recipient has no usable Chat keys | That recipient cannot use this Chat path yet |
+| Recipient has no usable Chat keys | Encrypted delivery is unavailable; an explicitly approved unencrypted request still requires X's matching capability |
+| API accepted but recipient sees no message | Check Requests → Other in the recipient's X inbox; acceptance is not a delivery receipt |
+| Reply is visible in X but absent from Direct Messages history | Select Chat API and Refresh latest; the two API histories can differ |
+| Chat reports message-request-not-supported | This Chat API request was refused; there is no automatic fallback or retry |
 | Existing conversation has no recoverable keys | Stop and investigate; app does not deliberately rotate keys to bypass it |
 | Unknown write outcome | Inspect account history; automatic retry is intentionally blocked |
 
@@ -260,3 +275,41 @@ See [ARCHITECTURE.md](ARCHITECTURE.md), [PLAN.md](PLAN.md),
 [WRITEUP.pdf](WRITEUP.pdf), [DEMO_SCRIPT.md](DEMO_SCRIPT.md) and
 [VALIDATION.md](VALIDATION.md). The demo script is preparation; a recorded 3-5 minute
 video must be supplied separately.
+
+New-recipient setup accepts either not-found metadata or a validated empty direct
+scaffold: matching account pair, no reported history timestamps/newest event, and
+a history response explicitly ending with zero events and no key events. The
+scaffold history is checked again with the write token before key registration.
+
+## First-contact delivery mode
+
+Before reserving a send, the app reads X's sender-specific `receives_your_chat`.
+`encrypted` keeps the encrypted path. `unencrypted` requires the separate UI
+checkbox consenting to a non-E2EE message request; X can read its contents.
+`none` or an unknown capability blocks preparation. The request's exact approved
+text goes to `POST /2/dm_conversations/with/{recipient_id}/messages` as `text`.
+The optional Chat content route uses `content.message.text` for eligible existing
+unencrypted conversations; it returned HTTP 403 `message-request-not-supported`
+in the new-recipient test. Identity and the unencrypted capability
+are checked again with the same token immediately before the one message POST.
+A rejected/uncertain encrypted attempt never automatically falls back to plaintext.
+
+All routes keep the same approval, contact-basis, opt-out and duplicate guards.
+Plaintext history is decoded by a separate keyless SDK instance, bound to the
+API event/author/conversation, and labelled API-authenticated rather than signature
+verified. The unlocked encrypted decoder continues rejecting unverified messages.
+Chat is the default history source because accepting a DM request can move replies
+into Chat history while the Direct Messages endpoint returns only the initial
+outbound. Switching history sources requires Refresh latest; a continuation cursor
+cannot be reused across sources.
+
+A narrow manual no-DM review is available for an owned test explicitly denied
+at conversation-key registration before any DM attempt. The operator inspects
+C, confirms the exact ID and approves three state reads. A nonempty history,
+timeout, ordinary campaign or changed recipient refuses the review. The original
+send and shared-ledger rows remain; an audit marks the denial as no DM sent.
+Only a distinct newly saved/approved controlled test may follow, not the reserved
+revision and not normal outreach. The review action itself sends nothing.
+
+Official API contracts: [Create a Direct Message](https://docs.x.com/x-api/direct-messages/create-dm-message-by-participant-id)
+and [Send Chat Message](https://docs.x.com/x-api/chat/send-chat-message).

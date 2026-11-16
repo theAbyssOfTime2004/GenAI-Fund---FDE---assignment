@@ -4,7 +4,7 @@
 
 `run.py` starts `app.main.create_app()` on loopback port 3000. FastAPI serves
 Jinja2 forms, with blocking service work run outside the event loop. SQLAlchemy
-sessions persist SQLite state; Alembic upgrades through `0009` at startup.
+sessions persist SQLite state; Alembic upgrades through `0010` at startup.
 Startup recovers interrupted workflow attempts conservatively; it does not send
 messages or contact external providers. This is one operator's local workspace.
 
@@ -94,13 +94,18 @@ cleared on lock/expiry; immutable Python copies limit erasure guarantees.
 Existing-conversation sends verify peer key bindings and recover existing key
 history. They never deliberately replace missing/unrecoverable existing keys.
 New-conversation initialization is explicit opt-in and only allowed when history
-is empty/not-found and metadata returns not-found. Verified key bindings are used
+is empty/not-found and metadata returns not-found, or a matching direct scaffold
+with no reported timestamps/newest event and explicitly empty history (zero
+events, has_more=false, no cursor or key events). A metadata 200 alone is not
+evidence of an initialized conversation. Verified key bindings are used
 to prepare an in-memory conversation key, wrapped recipient/sender keys and signed
 payloads. Identity and absence are checked again with the same access token before
 writing. The acknowledged canonical conversation ID is checked before sending.
 Wrapped keys/signatures may be persisted; raw keys are not. A concurrent external
 client can still race this check: the API supplies no cross-client atomic absence
-reservation. New-recipient live validation remains outstanding.
+reservation. In the owned new-recipient test X denied encrypted key registration;
+the successful first-contact request used the separately approved Direct Messages
+route described below. Encrypted initialization itself remains unverified live.
 
 ## Inbox and reply tracking
 
@@ -112,8 +117,10 @@ are retained and deduplicated; end-of-scan is not a complete-history guarantee.
 
 SDK verification results must match original ciphertext (`original_b64`) or an
 unambiguous sequence ID before text is persisted. Unknown/invalid/unverified
-events never become trusted message bodies. `replied` requires verified recipient
-text with a known timestamp after the tracked outbound message. Own messages,
+events never become trusted encrypted message bodies. Plaintext is separately
+labelled API-authenticated, without a signature-verification claim. `replied`
+requires authenticated recipient text with a known timestamp after the tracked
+outbound message. Own messages,
 earlier text, reactions, edits and system events do not qualify. A matching
 outbound event can verify an uncertain send was observed, but never clears its
 reservation or enables an automatic retry. Controlled tests track their latest send.
@@ -152,3 +159,36 @@ the basis and again at each send gate, including after preparation. Changing the
 current status to unknown cannot erase the restriction. Older opt-out rows without
 event history are preserved in the log before a status transition. New explicit
 consent may authorize contact, subject to the unchanged send ledger restrictions.
+
+## Explicit message request support
+
+`app/delivery.py` selects a mode from expanded participant `receives_your_chat`.
+It prepares either the existing encrypted payload or an exact-text plaintext
+request with a fresh local message UUID and no key registration. Explicit plaintext
+approval is independent from normal send confirmation. The transport rechecks
+identity/capability with its write token; it never catches a rejection and retries
+with a different mode. Ledger reservation precedes every message POST variant.
+The Direct Messages route posts the exact approved `text` to
+`dm_conversations/with/{recipient_id}/messages`; a matching conversation ID and
+numeric server `dm_event_id` establish API acceptance. The local UUID stays in
+the reserved payload while the server ID is used for history matching. The Chat
+content alternative returned `message-request-not-supported` for the new pair.
+
+Chat is the default history source even after a Direct Messages send: live testing
+showed Chat replies absent from the legacy DM endpoint. Both sources have bounded
+read adapters and share deduplicated local storage; a source marker binds the
+active continuation cursor, so changing source requires a fresh latest scan.
+Signature-verified text cannot be overwritten by weaker API-authenticated text.
+Encrypted send preparation recovers keys only from versioned encrypted events
+and conversation-key events. An earlier plaintext request is excluded from that
+strict key-recovery input; it is not evidence for rotating or initializing keys.
+Invalid key signatures and plaintext-only existing history still block encryption.
+
+Migration 0010 adds SendResolution audits and ChatEvent.api_authenticated. A
+manual owned-test resolution accepts only the known denied-key/no-DM branch,
+an explicitly inspected receiver, and an empty API history/scaffold. DB and shared
+ledger keep the initial rows; a two-DB interruption conservatively blocks the
+next test until the review finishes. This does not implement general timeout
+recovery or retry regular outreach. A separate keyless decoder handles plaintext;
+cryptographic verification remains strict for encrypted events. Reply tracking
+accepts either labelled provenance and still requires recipient text after send.

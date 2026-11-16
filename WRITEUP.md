@@ -29,27 +29,28 @@ and AI evidence sharing need UI confirmation, per action or through a revocable
 60-minute session approval that a restart clears; every send still needs its own
 typed recipient confirmation. All operations have request bounds. Each recipient
 needs a recorded contact basis separate from draft approval: explicit consent, or
-an operator-approved first outreach that allows exactly one introduction. The Chat integration unlocks only
-sender A with A's passcode; recipient B supplies public keys, so people without X
-Chat keys cannot be reached through this path, and the app says so instead of
-falling back. Private keys stay in memory with short expiry. Local private message
-text remains plaintext: this suits a trusted local operator, not a multi-user service.
+an operator-approved first outreach that allows exactly one introduction. Chat
+unlocks only sender A with A's passcode. Encrypted delivery uses recipient public
+keys; X's unencrypted capability permits a separately approved Direct Messages
+request. Failed encrypted sends never trigger an automatic fallback. Private keys
+stay in memory with short expiry. Local private text remains plaintext: this suits
+a trusted local operator, not a multi-user service.
 
 Sender/recipient reservations span CLI and web. Uncertain network writes block
 automatic retry instead of risking duplicate outreach. Controlled tests permit
 explicitly approved, distinct repeat messages without resetting initial-send
-history. Reply tracking counts verified recipient text after the tracked send,
+history. Reply tracking counts authenticated recipient text after the tracked send,
 excluding own messages, old text and non-message events. Archived campaigns keep
 their history but refuse changes. The discovery keyword screen is preliminary and
 noisy; the AI fit assessment runs per candidate when drafting.
 
-The operator confirmed real discovery, A-to-B receipt, B's reply, and a repeated
-sync with zero new events. 128 automated tests cover approval, contact basis,
-deduplication, source validation, key handling, uncertain outcomes, session
-approvals, archiving and the attention summary. New-conversation setup has
-fake-boundary tests and real SDK cryptographic checks with ephemeral keys, but no
-new-recipient live test; no third owned account was available. That limit is
-explicit rather than inferred from tests.
+The operator confirmed real discovery, A-to-B receipt and reply. New owned C,
+not following A, received a Direct Messages request in Requests → Other, accepted
+and replied. Chat sync verified C's reply; a second refresh added zero events.
+Encrypted key setup and Chat content requests to C were denied, prompting an
+explicitly approved test of the separate DM route. The application has 168 tests
+covering workflow gates, sources, keys, uncertain writes and history provenance.
+Successful encrypted initialization to a new recipient remains unverified live.
 
 ## Costs, AI assistance and next steps
 
@@ -67,7 +68,7 @@ reviewed each change, checked it in the running app before committing it;
 one review caught an inflated test count caused by inherited test classes. Failures
 informed changes: role-based prospects no longer require project evidence, exact
 source references replace model-generated quotes, and unchanged browser line
-endings do not create duplicate revisions. Next priorities are a live
-new-recipient test, AI fit screening of discovered people before shortlisting,
+endings do not create duplicate revisions. Next priorities are broader recipient
+compatibility checks, AI fit screening of discovered people before shortlisting,
 reviewed uncertain-write recovery, retention/encryption controls, and deployment
 authentication before wider use.

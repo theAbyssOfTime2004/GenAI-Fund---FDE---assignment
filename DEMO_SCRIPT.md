@@ -1,73 +1,81 @@
-# Demo recording plan (target 4 minutes 30 seconds)
+# Demo recording plan (target 3-5 minutes)
 
-This is a script, not a recorded video. Supply the actual 3-5 minute recording
-separately. Use only owned accounts A/B or an explicitly consenting recipient.
+This script accompanies the separately supplied fresh UI recording. Use owned
+accounts A/C for delivery. C already has history with A; a new controlled message
+demonstrates the complete workflow, not a second first-contact event.
 
 ## Prepare before recording
 
 - Start the configured vLLM container if using local AI; start `run.py`.
-- Have a robotics campaign and existing source evidence ready. Avoid spending the
-  recording on model startup or OAuth. Discovery is a real billed operation;
-  reuse stored results unless deliberately demonstrating a fresh approved run.
-- Prepare a controlled test bound to B. If A already contacted B, use a distinct
+- Verify the running FastAPI process has loaded the current code. Start the model
+  before recording; keep OAuth and passcode entry outside the recorded context.
+- Create a campaign on camera and approve a bounded live seed discovery run for
+  `ShreenabhA`: one profile and up to five original posts. Do not replay data.
+- Prepare a controlled test bound to C. Since A already contacted C, use a distinct
   new test message and revision, for example a timestamped demo marker.
 - Unlock A off-camera if desired. Never show `.env`, OAuth codes/authorization
   URLs, token files, passcodes, developer console secrets or unrelated private chats.
 - Capture application screens, not a terminal with secret-bearing history.
   Blur identifying account details if the recording will be public.
 
-## 0:00-0:35 - Purpose and campaign
+## Purpose, attention and campaign
 
-Show the campaign audience and explain: find people working in AI/robotics, inspect
-public evidence, and keep outreach under human control. Show the bounded query and
-stored discovery results. If using prior results, say so; do not imply a new run.
+Start on the actual Needs attention dashboard. Create a campaign, type its audience
+and seed handle, approve and run live discovery. Show the returned profile/posts.
+The prospect workflow and owned-recipient delivery test have distinct purposes.
 
-## 0:35-1:20 - Evidence and qualification
+## Evidence and qualification
 
 Open a candidate's bio/posts and fit reason. Explain the distinction between
 relevant candidate and strong project evidence: a founder bio can support an
 exploratory opening, but cannot prove ownership of a specific project. Show the
 human shortlist decision and source link.
 
-## 1:20-2:10 - AI suggestion and approval
+## AI suggestion and approval
 
-Approve the public-data AI operation and generate a suggestion, or explicitly show
-a previously generated suggestion if inference is slow. Read the opening against
+Approve the public-data AI operation and generate a fresh suggestion. Read the opening against
 its source. Show that generation alone does not save a revision. Save, inspect
 the evidence snapshot, then approve the saved revision. Explain that an edit needs
-fresh approval. Mention bounded model calls and no private chat input.
+fresh approval. Mention bounded model calls and no private chat input. If model
+writing/review fails and the app offers a template, show and label that actual
+outcome. Do not present a fallback as a passed AI-written draft.
 
-## 2:10-3:15 - Controlled A-to-B send
+## Controlled A-to-C send
 
-Switch to the controlled test and explain why B is selected directly: it is your
+Open the controlled-test form and explain why C is selected directly: it is your
 test account, not a discovered robotics prospect. Show the fixed recipient ID,
 distinct test message, saved approval and separately recorded recipient permission.
-Complete the explicit test-recipient confirmation and send once. Keep unlock/PIN
-entry off-camera. Show B receiving this exact marker.
+Complete the explicit test-recipient confirmation and send once on camera. Keep
+unlock/PIN entry off-camera. The operator checks C received this exact marker and
+replies with `REPLY-<marker>`. The recipient browser is outside this app recording;
+the freshly synced reply provides observable evidence in the app.
 
 If the UI reports an unknown outcome, stop this part and explain it; never clear
 the ledger or retry to make the demo look successful. If showing a prior successful
 send instead, label it as prior evidence, not a fresh delivery.
 
-## 3:15-4:00 - Reply and idempotent sync
+## Reply and idempotent sync
 
-Reply from B with an identifiable test response. On A, approve the bounded reads
+Reply from C with an identifiable test response. On A, approve the bounded reads
 and use Refresh latest. Show verified history and `replied`. Refresh again without
 new messages: show zero new events and unchanged tracking. API acceptance alone
-is not proof of receipt; here the recipient screen and reply provide extra evidence.
+is not proof of receipt; here operator confirmation and the authenticated reply
+provide additional evidence.
 
-## 4:00-4:30 - Tradeoffs and next step
+## Attention, tradeoffs and next step
 
-Show the README/validation limits. State: local single operator, no unattended
+Return to Needs attention and show the new reply and approved prospect revision.
+State the remaining limits in captions: local single operator, no unattended
 follow-ups, private text stored locally, and uncertain writes block retries.
-Existing A-to-B flow has been live-tested. New-recipient initialization has tests
-and native cryptographic checks but has not been live-tested with another owned
-account. Close with next improvements: that live check, recovery tooling and
-storage/deployment hardening.
+A separate first-contact test reached non-following C through a plaintext Direct
+Messages request in Requests → Other. Encrypted new-recipient key initialization
+was denied and remains unverified live. Keep that distinction explicit.
 
 ## Submission checklist
 
 - Video duration is 3-5 minutes; file/link opens without requesting access.
 - No secrets or unrelated private data are visible or audible.
 - Recording clearly distinguishes fresh actions, stored results and limitations.
+- Use a single fresh browser recording for the entire workflow. Only speed up
+  clearly labelled inference/recipient waits; do not insert old footage or screenshots.
 - Attach video separately from the source ZIP; include WRITEUP.pdf with the source.
