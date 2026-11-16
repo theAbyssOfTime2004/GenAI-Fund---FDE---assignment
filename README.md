@@ -74,7 +74,9 @@ authentication or production deployment hardening.
 2. Approve a bounded discovery run. Inspect bio, source posts and preliminary fit
    signals; shortlist a candidate yourself. Filter the list by review state
    (All, Unreviewed, Shortlisted, Dismissed); shortlisted people show a
-   **Compose / review message** button.
+   **Compose / review message** button. People are listed by review state
+   (shortlisted, unreviewed, dismissed), then keyword signal (`Work signals`
+   first), newest source post, and name.
 3. Generate an AI suggestion, if configured. Assessment separates candidate fit
    from evidence strength. Concrete project work can support a project-specific
    opening; a relevant self-reported role can support exploratory outreach.

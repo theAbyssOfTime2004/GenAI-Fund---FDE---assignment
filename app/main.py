@@ -49,6 +49,30 @@ def safe_next(value):
     return value
 
 
+REVIEW_ORDER = {'shortlisted': 0, 'unreviewed': 1, 'dismissed': 2}
+SIGNAL_ORDER = {'Work signals': 0}
+
+
+def sort_candidates(rows):
+    """Order campaign rows in place: review state, then keyword signal, newest evidence, name.
+
+    Before anyone is shortlisted every row is unreviewed, so the list is effectively
+    ranked by signal. Rows need 'link', 'candidate' and 'evidence' (newest post first).
+    """
+    def name(row):
+        return (row['candidate'].name or row['candidate'].username or '').casefold()
+
+    def newest(row):
+        return max((item.posted_at or '' for item in row['evidence']), default='')
+
+    # Stable sorts from the least to the most significant key.
+    rows.sort(key=name)
+    rows.sort(key=newest, reverse=True)
+    rows.sort(key=lambda row: (REVIEW_ORDER.get(row['link'].review_state, 1),
+                               SIGNAL_ORDER.get(row['link'].assessment, 1)))
+    return rows
+
+
 def status_label(value):
     """Turn a stored status such as 'needs_research' into 'Needs research' for display."""
     text = str(value or '').replace('_', ' ').strip()
@@ -341,6 +365,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
                 rows.append({'link': link, 'candidate': link.candidate,
                     'evidence': db.scalars(select(Evidence).where(Evidence.campaign_id == campaign_id,
                         Evidence.candidate_id == link.candidate_id).order_by(Evidence.posted_at.desc())).all()})
+            sort_candidates(rows)
             runs = db.scalars(select(DiscoveryRun).where(DiscoveryRun.campaign_id == campaign_id)
                              .order_by(DiscoveryRun.id.desc()).limit(10)).all()
         return render(request, 'campaign.html', {'campaign': campaign, 'rows': rows, 'runs': runs})
