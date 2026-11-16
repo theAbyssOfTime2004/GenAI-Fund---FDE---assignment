@@ -98,6 +98,20 @@ Approve, Unlock Chat, Record consent, Send, Track reply) with the next action an
 a link to it. It only reflects stored state; it never enables an action. Longer
 policy explanations are folded under expandable **How … works** sections.
 
+## Needs attention
+
+The home page starts with a **Needs attention** panel built from local records
+only (opening it makes no X or AI request). Each item links to the page where you
+act on it:
+
+| Group | Shows |
+| --- | --- |
+| Blocked or failed | Unknown send, controlled-test or conversation-setup outcomes (always shown, even in archived campaigns); latest failed/interrupted discovery, sync or AI attempt; approved messages for recipients who opted out |
+| Replies waiting for you | Conversations whose latest verified message is from the recipient. While Chat is locked only the count is shown; handles appear after unlock. Message text is never shown here |
+| Next decisions | Saved revisions awaiting approval and approved messages not yet sent, in active campaigns |
+
+Replies are detected from the last sync, so sync a conversation to refresh them.
+
 ## Archiving campaigns
 
 Use **Archive campaign** on a campaign page to remove it from the dashboard

@@ -15,6 +15,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import ROOT, load_settings
 from app.controlled_test import create_controlled_campaign, normalize_test_form
+from app.attention import attention_items
 from app.chat import ChatError, ChatSessions, XChatBackend
 from app.database import make_engine, migrate, session_factory
 from app.discovery import normalize_source, save_results
@@ -190,10 +191,13 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         with sessions() as db:
             campaigns = db.scalars(select(Campaign).order_by(Campaign.id.desc())).all()
             count = db.scalar(select(func.count()).select_from(Candidate))
+            chat = chat_manager.status(chat_owner(request))
+            attention = attention_items(db, chat['unlocked'])
         active = [campaign for campaign in campaigns if not campaign.archived_at]
         archived = sorted((campaign for campaign in campaigns if campaign.archived_at),
                           key=lambda campaign: campaign.archived_at, reverse=True)
         return render(request, 'home.html', {'campaigns': active, 'archived': archived, 'candidate_count': count,
+            'attention': attention, 'chat': chat,
             'token_saved': settings.token_path.is_file()})
 
     @app.post('/approvals')

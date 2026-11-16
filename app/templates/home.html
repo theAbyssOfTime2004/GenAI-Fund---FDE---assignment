@@ -2,6 +2,7 @@
 {% block content %}
 <div class="page-heading"><div><span class="eyebrow">DISCOVER & CONNECT</span><h1>Your next conversation<br>starts here.</h1><p class="lead">Build a focused shortlist of people shaping AI and robotics.</p></div><a class="button" href="/campaigns/new">+ New campaign</a></div>
 <p><a class="button secondary" href="/controlled-tests/new">Controlled delivery test (my accounts)</a></p>
+{% include "attention.html" %}
 {% set just_archived = archived|selectattr('id', 'equalto', request.query_params.get('archived', '')|int(0))|first %}{% if just_archived %}{% with campaign=just_archived %}<div class="notice archived-notice" role="status"><p><strong>Archived “{{ campaign.name }}”.</strong> Its history is kept and it no longer appears in your campaign list.</p><form method="post" action="/campaigns/{{ campaign.id }}/archive"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="restore"><button class="button secondary" type="submit">Undo</button></form></div>{% endwith %}{% endif %}
 <section class="stats" aria-label="Workspace overview">
   <div><span>Active campaigns</span><strong>{{ campaigns|length }}</strong></div>

@@ -1,0 +1,31 @@
+{# "Needs attention" dashboard panel. Built from local records only; never shows private message text. #}
+{% set total = attention.blocked|length + attention.reply_count + attention.next|length %}
+<section class="attention" aria-labelledby="attention-title">
+  <div class="attention-head">
+    <h2 id="attention-title">Needs attention</h2>
+    <span class="tag{% if attention.blocked %} pending{% endif %}">{{ total }} item{{ '' if total == 1 else 's' }}</span>
+  </div>
+  {% if not total %}
+  <p class="muted attention-empty">Nothing needs your attention. Unknown send outcomes, replies, drafts to review and approved messages appear here.</p>
+  {% else %}
+  {% for key, title, tone in [('blocked', 'Blocked or failed', 'error'), ('replies', 'Replies waiting for you', 'reply'), ('next', 'Next decisions', 'next')] %}
+    {% set items = attention[key] %}
+    {% if key == 'replies' and attention.reply_count and not chat.unlocked %}
+    <div class="attention-group reply">
+      <h3>{{ title }} <span>{{ attention.reply_count }}</span></h3>
+      <p class="attention-locked">{{ attention.reply_count }} conversation{{ '' if attention.reply_count == 1 else 's' }} ha{{ 's' if attention.reply_count == 1 else 've' }} a reply with no answer from you yet. <a href="/settings#chat">Unlock Chat</a> to see who.</p>
+    </div>
+    {% elif items %}
+    <div class="attention-group {{ tone }}">
+      <h3>{{ title }} <span>{{ items|length }}</span></h3>
+      <ul>
+      {% for item in items[:6] %}
+        <li><a href="{{ item.href }}"><strong>{{ item.title }}</strong><span>{{ item.detail }}</span></a></li>
+      {% endfor %}
+      </ul>
+      {% if items|length > 6 %}<p class="muted">and {{ items|length - 6 }} more.</p>{% endif %}
+    </div>
+    {% endif %}
+  {% endfor %}
+  {% endif %}
+</section>

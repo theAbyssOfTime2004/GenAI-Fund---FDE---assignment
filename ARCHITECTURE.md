@@ -63,6 +63,11 @@ duplicate body/revision and reused remote message IDs remain blocked. Each owned
 recipient keeps one controlled-test campaign; creating another for the same handle
 or account ID reuses it, so repeat tests stay in one revision history.
 
+The home page's attention summary (`app/attention.py`) is derived from stored send,
+setup, run, draft, permission and verified-message records. It makes no network
+calls and never renders private message text; reply handles are listed only while
+Chat is unlocked.
+
 Archiving sets `Campaign.archived_at` (migration `0008`). Archived campaigns stay
 readable and keep every record; discovery, review, draft, generation and send routes
 refuse them with 409 until restored. Contact permission is sender/recipient scoped,
