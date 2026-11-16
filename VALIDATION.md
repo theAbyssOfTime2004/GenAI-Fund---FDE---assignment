@@ -33,8 +33,10 @@ Commands from the repository root:
 - UI/UX update (November 16, 2026: progress bar, review filters, session approvals,
   single controlled-test campaign per recipient, candidate ordering, campaign
   archiving, Needs attention panel): application suite passed all 118 tests and the credential-free
-  install check passed with migration `0008`. The source archive and
-  WRITEUP.pdf were not regenerated in that run.
+  install check passed with migration `0008`. WRITEUP.md was revised and
+  WRITEUP.pdf re-rendered from it with headless Microsoft Edge; the PDF is one A4
+  page and its text and layout were inspected. The source archive was not
+  regenerated in that run.
 - Shared initial-send ledger: 2 tests passed in this handoff run.
 - Existing Python environment: `pip check` reported no broken requirements.
 - Credential-free install check: temporary SQLite created/upgraded to `0007`;
