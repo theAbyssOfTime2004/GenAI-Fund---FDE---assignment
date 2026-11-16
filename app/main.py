@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 import json
 import secrets
 
@@ -23,6 +24,25 @@ from app.llm import LLMClient, UNKNOWN_LABELS
 from app.models import Campaign, CampaignCandidate, Candidate, ChatEvent, ContactPermission, ControlledTestSend, Conversation, ConversationSetup, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt, SyncRun
 from app.sending import SendBlocked, body_digest, record_permission, send_approved
 from app.x_client import XApiError, XClient
+
+
+def status_label(value):
+    """Turn a stored status such as 'needs_research' into 'Needs research' for display."""
+    text = str(value or '').replace('_', ' ').strip()
+    return text[:1].upper() + text[1:]
+
+
+def format_timestamp(value):
+    """Format an ISO 8601 timestamp from X as '15 Nov 2026 18:18 UTC'; leave anything else unchanged."""
+    if not value:
+        return ''
+    try:
+        moment = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    except ValueError:
+        return value
+    if moment.tzinfo:
+        moment = moment.astimezone(timezone.utc)
+    return moment.strftime('%d %b %Y %H:%M') + ' UTC'
 
 
 def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None):
@@ -61,6 +81,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     app.mount('/static', StaticFiles(directory=ROOT / 'app' / 'static'), name='static')
     templates = Jinja2Templates(directory=ROOT / 'app' / 'templates')
     templates.env.globals['research_gap_labels'] = UNKNOWN_LABELS
+    templates.env.filters['label'] = status_label
+    templates.env.filters['when'] = format_timestamp
 
     @app.middleware('http')
     async def private_pages(request, call_next):

@@ -132,7 +132,7 @@ class InboxTests(unittest.TestCase):
         self.responses = {None: page([event('reply', body='Thanks, interested.', at=baseline + timedelta(milliseconds=1))])}
         self.sync()
         self.assertEqual(self.tracking()['status'], 'replied')
-        self.assertIn('Tracking: replied', self.client.get('/inbox/123').text)
+        self.assertIn('Tracking: Replied', self.client.get('/inbox/123').text)
 
     def test_unknown_send_stays_blocked_even_when_outbound_and_reply_observed(self):
         self.unlock()

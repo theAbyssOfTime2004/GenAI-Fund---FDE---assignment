@@ -236,7 +236,7 @@ class ControlledTestTests(unittest.TestCase):
         with self.app.state.sessions.begin() as db:
             db.add(ChatEvent(sender_id='999', recipient_id='123', event_id='new', event_type='Message',
                 author_id='123', verified=True, body='TEST-REPLY', occurred_at=baseline + timedelta(milliseconds=1)))
-        self.assertIn('Tracking: replied', self.client.get('/inbox/123').text)
+        self.assertIn('Tracking: Replied', self.client.get('/inbox/123').text)
 
     def test_normal_outreach_does_not_inherit_controlled_test_repeat_permission(self):
         self.create_test()

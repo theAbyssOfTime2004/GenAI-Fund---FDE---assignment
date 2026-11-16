@@ -73,7 +73,7 @@ class WebTests(unittest.TestCase):
     def test_repeat_discovery_merges_evidence_and_preserves_review_across_restart(self):
         path = self.campaign()
         response = self.discover(path)
-        self.assertIn('Latest run: complete', response.text)
+        self.assertIn('Latest run: Complete', response.text)
         self.assertNotIn('<script>alert(1)</script>', response.text)
         self.assertIn('&lt;script&gt;', response.text)
         self.client.post(path + '/candidates/123/review', data={'csrf': self.token(path), 'state': 'shortlisted'})
@@ -95,7 +95,7 @@ class WebTests(unittest.TestCase):
         path = self.campaign('seeds', '@Builder, Builder')
         self.fake.fail = True
         response = self.discover(path)
-        self.assertIn('Latest run: failed', response.text)
+        self.assertIn('Latest run: Failed', response.text)
         self.assertIn('rate limit', response.text)
         self.assertEqual(self.fake.calls, 1)
 

@@ -184,7 +184,7 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(self.run_record().status, 'needs_research')
         self.assertIsNone(self.run_record().draft_id)
         self.assertEqual((self.latest().id, self.latest().status), (draft.id, 'approved'))
-        self.assertIn('Latest AI attempt: needs_research', self.client.get(self.url).text)
+        self.assertIn('Latest AI attempt: Needs research', self.client.get(self.url).text)
 
     def test_abstention_without_existing_draft_creates_none(self):
         self.llm.result = dict(NEEDS_RESEARCH)
@@ -283,7 +283,7 @@ class GenerationTests(unittest.TestCase):
             token = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
             response = web.post(endpoint, data={'csrf': token, 'confirm_ai': 'yes', 'draft_id': '0'})
             self.assertEqual(response.status_code, 200)
-            self.assertIn('Latest AI attempt: complete', response.text)
+            self.assertIn('Latest AI attempt: Complete', response.text)
             self.assertIsNone(self.latest())
             self.assertIn('AI suggestion #', response.text)
             response = web.post(self.url, data={'csrf': token, 'action': 'save',
@@ -294,7 +294,7 @@ class GenerationTests(unittest.TestCase):
             db.add(GenerationRun(campaign_id=1, candidate_id='123', model='test-model',
                                  status='running', input_snapshot='{}'))
         with TestClient(create_app(settings, self.fake, self.llm)) as web:
-            self.assertIn('Latest AI attempt: interrupted', web.get(self.url).text)
+            self.assertIn('Latest AI attempt: Interrupted', web.get(self.url).text)
         self.assertEqual(self.llm.calls, 1)
 
     def payload(self):

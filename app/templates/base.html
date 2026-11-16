@@ -13,9 +13,11 @@
   <div class="shell">
     <aside class="sidebar">
       <span class="eyebrow">WORKSPACE</span>
-      <a class="navlink active" href="/">Campaigns <span>↗</span></a>
-      <a class="navlink" href="/inbox">Inbox &amp; replies</a>
-      <a class="navlink" href="/settings">Connection & setup</a>
+      {% set path = request.url.path %}
+      {% set section = 'inbox' if path.startswith('/inbox') else ('settings' if path.startswith('/settings') or path.startswith('/chat') else 'campaigns') %}
+      <a class="navlink{% if section == 'campaigns' %} active{% endif %}" href="/"{% if section == 'campaigns' %} aria-current="page"{% endif %}>Campaigns</a>
+      <a class="navlink{% if section == 'inbox' %} active{% endif %}" href="/inbox"{% if section == 'inbox' %} aria-current="page"{% endif %}>Inbox &amp; replies</a>
+      <a class="navlink{% if section == 'settings' %} active{% endif %}" href="/settings"{% if section == 'settings' %} aria-current="page"{% endif %}>Connection &amp; setup</a>
       <div class="sidebar-note"><strong>Start with the evidence.</strong><p>Find relevant people, understand their work, then start a thoughtful conversation.</p></div>
     </aside>
     <main id="main">{% block content %}{% endblock %}</main>
