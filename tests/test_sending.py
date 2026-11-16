@@ -13,7 +13,7 @@ import send_ledger
 from app.chat import ChatError, ChatSessions
 from app.config import ROOT, Settings
 from app.main import create_app
-from app.models import ContactPermission, SendAttempt
+from app.models import Campaign, ContactPermission, SendAttempt, utcnow
 from app.sending import SendBlocked, body_digest, record_permission, send_approved
 from tests import test_drafting, test_web
 
@@ -129,6 +129,32 @@ class SendingTests(unittest.TestCase):
         self.action('save', self.draft.id, 'Edited message requiring a fresh approval')
         self.assertEqual(self.send().status_code, 409)
         self.assertEqual((self.backend.prepares, self.backend.posts), (0, 0))
+
+    def test_archive_refused_while_sending_and_allowed_afterward(self):
+        self.unlock()
+        self.permission()
+        csrf = self.token(self.path)
+        responses = []
+        self.backend.prepare_hook = lambda: responses.append(self.client.post(self.path + '/archive',
+            data={'csrf': csrf, 'action': 'archive'}, follow_redirects=False).status_code)
+        self.assertEqual(self.send().status_code, 200)
+        self.assertEqual(responses, [409])
+        self.assertEqual(self.backend.posts, 1)
+        self.assertEqual(self.client.post(self.path + '/archive', data={'csrf': csrf, 'action': 'archive'},
+                                         follow_redirects=False).status_code, 303)
+
+    def test_archived_state_is_rechecked_after_preparation(self):
+        self.unlock()
+        self.permission()
+        def archive():
+            with self.app.state.sessions.begin() as db:
+                db.get(Campaign, 1).archived_at = utcnow()
+        self.backend.prepare_hook = archive
+        self.assertEqual(self.send().status_code, 409)
+        self.assertEqual(self.backend.posts, 0)
+        self.assertIsNone(self.attempt())
+        self.assertEqual(self.client.post(self.path + '/archive', data={'csrf': self.token(self.path),
+            'action': 'restore'}, follow_redirects=False).status_code, 303)
 
     def test_revoked_consent_during_preparation_is_rechecked(self):
         self.unlock()

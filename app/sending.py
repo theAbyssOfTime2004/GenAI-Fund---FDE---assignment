@@ -42,6 +42,8 @@ def check_send(db, sender_id, campaign_id, recipient_id, draft_id, expected_dige
         raise SendBlocked('Choose another numeric X account as recipient.')
     link = db.get(CampaignCandidate, (campaign_id, recipient_id))
     campaign = db.get(Campaign, campaign_id)
+    if not campaign or campaign.archived_at:
+        raise SendBlocked('Restore the campaign before sending.')
     if campaign and campaign.is_controlled_test and (
             campaign.test_recipient_id != recipient_id or len(campaign.test_attestation.strip()) < 10):
         raise SendBlocked('Controlled tests may only target the explicitly recorded owned test account.')

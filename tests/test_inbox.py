@@ -66,6 +66,17 @@ class InboxTests(unittest.TestCase):
         with self.app.state.sessions() as db:
             return tracking_status(db, '999', '123')
 
+    def test_progress_completes_after_verified_reply_and_hides_when_locked(self):
+        self.unlock()
+        self.permission()
+        self.send()
+        self.responses = {None: page([event('reply', at=utcnow() + timedelta(seconds=1))])}
+        self.sync()
+        page_text = self.client.get(self.url).text
+        self.assertIn('Track reply<span class="sr-only"> (done)', page_text)
+        self.client.post('/chat/lock', data={'csrf': self.token('/settings')})
+        self.assertNotIn('Track reply<span class="sr-only"> (done)', self.client.get(self.url).text)
+
     def test_page_budget_cursor_resume_and_duplicate_events(self):
         self.unlock()
         self.responses = {None: page([event('1')], 'a'), 'a': page([event('2')], 'b'),

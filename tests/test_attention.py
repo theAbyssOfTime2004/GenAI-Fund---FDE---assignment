@@ -36,7 +36,7 @@ class AttentionTests(unittest.TestCase):
 
     def items(self, unlocked=True):
         with self.app.state.sessions() as db:
-            return attention_items(db, unlocked)
+            return attention_items(db, '999' if unlocked else None)
 
     def add_draft(self, status):
         with self.app.state.sessions.begin() as db:
@@ -52,7 +52,25 @@ class AttentionTests(unittest.TestCase):
 
     def test_empty_workspace_shows_nothing_to_do(self):
         self.assertEqual(self.items(), {'blocked': [], 'replies': [], 'reply_count': 0, 'next': []})
-        self.assertIn('Nothing needs your attention.', self.client.get('/').text)
+        self.assertIn('No campaign decisions waiting.', self.client.get('/').text)
+
+    def test_sender_switch_does_not_inherit_other_senders_state(self):
+        draft_id = self.add_draft('approved')
+        self.add_send(draft_id, 'unknown')
+        with self.app.state.sessions.begin() as db:
+            db.add(ContactPermission(sender_id='999', recipient_id='123', status='opted_out', evidence='Asked to stop.'))
+            db.add(Conversation(sender_id='999', recipient_id='123'))
+            db.flush()
+            db.add(ChatEvent(sender_id='999', recipient_id='123', event_id='reply', event_type='Message',
+                             author_id='123', verified=True, body='Private', occurred_at=utcnow()))
+        with self.app.state.sessions() as db:
+            other = attention_items(db, '888')
+            locked = attention_items(db)
+        self.assertEqual(other['blocked'], [])
+        self.assertEqual(other['reply_count'], 0)
+        self.assertEqual(other['next'][0]['title'], 'Approved message ready for @robot_builder')
+        self.assertEqual(locked, {'blocked': [], 'replies': [], 'reply_count': 0, 'next': []})
+        self.assertEqual(len(self.items()['blocked']), 1)
 
     def test_drafts_move_from_review_to_ready_and_disappear_once_sent(self):
         draft_id = self.add_draft('draft')
@@ -73,7 +91,7 @@ class AttentionTests(unittest.TestCase):
         items = self.items()
         self.assertEqual([item['title'] for item in items['blocked']], ['Send outcome unknown for @robot_builder'])
         self.assertEqual(items['next'], [])
-        self.assertIn('Send outcome unknown for @robot_builder', self.client.get('/').text)
+        self.assertNotIn('Send outcome unknown for @robot_builder', self.client.get('/').text)
 
     def test_opted_out_recipient_turns_ready_message_into_blocked_item(self):
         self.add_draft('approved')
@@ -95,9 +113,9 @@ class AttentionTests(unittest.TestCase):
         unlocked = self.items(unlocked=True)
         self.assertEqual([item['title'] for item in unlocked['replies']], ['@robot_builder replied'])
         locked = self.items(unlocked=False)
-        self.assertEqual((locked['replies'], locked['reply_count']), ([], 1))
+        self.assertEqual((locked['replies'], locked['reply_count']), ([], 0))
         page = self.client.get('/').text
-        self.assertIn('Unlock Chat</a> to see who.', page)
+        self.assertIn('Unlock Chat', page)
         self.assertNotIn('@robot_builder replied', page)
         self.assertNotIn('PRIVATE-REPLY', page)
         with self.app.state.sessions.begin() as db:

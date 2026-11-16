@@ -239,6 +239,40 @@ class ControlledTestTests(unittest.TestCase):
         self.assertEqual(self.send_test().status_code, 409)
         self.assertEqual(self.backend.posts, 0)
 
+    def test_archive_refused_during_repeat_test_and_guard_released_on_failure(self):
+        self.create_test()
+        self.save_approve()
+        self.unlock()
+        self.permission()
+        self.legacy()
+        csrf = self.token(self.path)
+        def prepare():
+            response = self.client.post(self.path + '/archive', data={'csrf': csrf, 'action': 'archive'},
+                                        follow_redirects=False)
+            self.assertEqual(response.status_code, 409)
+            raise ChatError('Preparation failed')
+        self.backend.prepare_hook = prepare
+        self.assertEqual(self.send_test().status_code, 409)
+        self.assertEqual(self.backend.posts, 0)
+        self.assertEqual(self.client.post(self.path + '/archive', data={'csrf': csrf, 'action': 'archive'},
+                                         follow_redirects=False).status_code, 303)
+
+    def test_old_reply_does_not_complete_new_controlled_revision(self):
+        self.create_test()
+        self.save_approve()
+        self.unlock()
+        self.permission()
+        self.send_test()
+        with self.app.state.sessions.begin() as db:
+            attempt = db.scalar(select(SendAttempt))
+            db.add(Conversation(sender_id='999', recipient_id='123'))
+            db.flush()
+            db.add(ChatEvent(sender_id='999', recipient_id='123', event_id='reply', event_type='Message',
+                author_id='123', verified=True, body='Reply', occurred_at=as_utc(attempt.created_at) + timedelta(seconds=1)))
+        self.assertIn('Track reply<span class="sr-only"> (done)', self.client.get(self.url).text)
+        self.save_approve('CONTROLLED TEST 2: A fresh test with another marker.')
+        self.assertNotIn('Track reply<span class="sr-only"> (done)', self.client.get(self.url).text)
+
     def test_controlled_reply_is_tracked_against_the_new_test_message(self):
         self.create_test()
         self.save_approve()

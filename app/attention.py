@@ -21,11 +21,14 @@ def _latest(rows, key):
     return latest
 
 
-def attention_items(db, chat_unlocked=False):
+def attention_items(db, sender_id=None):
     """Return {'blocked': [...], 'replies': [...], 'reply_count': int, 'next': [...]}.
 
     Each item is a dict with 'title', 'detail' and 'href'.
     """
+    def account_rows(model):
+        return db.scalars(select(model).where(model.sender_id == sender_id))
+
     campaigns = {campaign.id: campaign for campaign in db.scalars(select(Campaign))}
     active = {campaign_id for campaign_id, campaign in campaigns.items() if not campaign.archived_at}
     candidates = {candidate.id: candidate for candidate in db.scalars(select(Candidate))}
@@ -41,16 +44,16 @@ def attention_items(db, chat_unlocked=False):
     blocked, replies, upcoming = [], [], []
 
     # 1. Uncertain writes always come first, even in archived campaigns: they block retries.
-    for attempt in db.scalars(select(SendAttempt).where(SendAttempt.status == 'unknown')):
+    for attempt in (row for row in account_rows(SendAttempt) if row.status == 'unknown'):
         draft = drafts.get(attempt.draft_id)
         blocked.append({'title': f'Send outcome unknown for {handle(attempt.recipient_id)}',
             'detail': 'Check the conversation on X before doing anything else. Retrying is blocked.',
             'href': draft_href(draft.campaign_id, attempt.recipient_id, '#send') if draft else '/inbox'})
-    for attempt in db.scalars(select(ControlledTestSend).where(ControlledTestSend.status == 'unknown')):
+    for attempt in (row for row in account_rows(ControlledTestSend) if row.status == 'unknown'):
         blocked.append({'title': f'Controlled test outcome unknown for {handle(attempt.recipient_id)}',
             'detail': 'Check the conversation on X. Retrying is blocked.',
             'href': draft_href(attempt.campaign_id, attempt.recipient_id, '#send')})
-    for setup in db.scalars(select(ConversationSetup).where(ConversationSetup.status == 'unknown')):
+    for setup in (row for row in account_rows(ConversationSetup) if row.status == 'unknown'):
         blocked.append({'title': f'Conversation setup unknown for {handle(setup.recipient_id)}',
             'detail': 'Key initialization may or may not have reached X. It is not retried automatically.',
             'href': '/inbox/' + setup.recipient_id})
@@ -61,7 +64,7 @@ def attention_items(db, chat_unlocked=False):
             blocked.append({'title': f'Discovery {run.status} in “{campaigns[run.campaign_id].name}”',
                 'detail': 'Some reads may have been billed. Retry only deliberately.',
                 'href': f'/campaigns/{run.campaign_id}'})
-    for run in _latest(db.scalars(select(SyncRun)), lambda run: (run.sender_id, run.recipient_id)).values():
+    for run in _latest(account_rows(SyncRun), lambda run: (run.sender_id, run.recipient_id)).values():
         if run.status in FAILED_RUN:
             blocked.append({'title': f'Sync {run.status.replace("_", " ")} for {handle(run.recipient_id)}',
                 'detail': 'Saved pages were kept. Open the conversation to review and sync again.',
@@ -74,24 +77,24 @@ def attention_items(db, chat_unlocked=False):
 
     # 3. Replies waiting for a human answer: the latest verified message came from the recipient.
     latest_message = {}
-    for event in db.scalars(select(ChatEvent).where(ChatEvent.verified.is_(True), ChatEvent.event_type == 'Message')):
+    for event in (row for row in account_rows(ChatEvent) if row.verified and row.event_type == 'Message'):
         if event.occurred_at is None:
             continue
         key = (event.sender_id, event.recipient_id)
         if key not in latest_message or as_utc(event.occurred_at) > as_utc(latest_message[key].occurred_at):
             latest_message[key] = event
     opted_out = {(row.sender_id, row.recipient_id) for row in
-                 db.scalars(select(ContactPermission).where(ContactPermission.status == 'opted_out'))}
-    for (sender_id, recipient_id), event in latest_message.items():
-        if event.author_id == recipient_id and (sender_id, recipient_id) not in opted_out:
+                 (row for row in account_rows(ContactPermission) if row.status == 'opted_out')}
+    for (event_sender, recipient_id), event in latest_message.items():
+        if event.author_id == recipient_id and (event_sender, recipient_id) not in opted_out:
             replies.append({'title': f'{handle(recipient_id)} replied',
                 'detail': 'Their latest message has no answer from you yet. Replies are never sent automatically.',
                 'href': '/inbox/' + recipient_id})
 
     # 4. Next decisions in active campaigns: drafts to review and approved messages not yet sent.
-    sent_outreach = {attempt.recipient_id for attempt in db.scalars(select(SendAttempt))}
-    sent_tests = {attempt.draft_id for attempt in db.scalars(select(ControlledTestSend))}
-    sent_tests |= {attempt.draft_id for attempt in db.scalars(select(SendAttempt))}
+    sent_outreach = {attempt.recipient_id for attempt in account_rows(SendAttempt)}
+    sent_tests = {attempt.draft_id for attempt in account_rows(ControlledTestSend)}
+    sent_tests |= {attempt.draft_id for attempt in account_rows(SendAttempt)}
     opted_out_recipients = {recipient for _, recipient in opted_out}
     links = {(link.campaign_id, link.candidate_id): link for link in db.scalars(select(CampaignCandidate))}
     for draft in sorted(drafts.values(), key=lambda draft: draft.id, reverse=True):
@@ -104,18 +107,18 @@ def attention_items(db, chat_unlocked=False):
             upcoming.append({'title': f'Review revision {draft.revision} for {who}',
                 'detail': f'Saved in “{campaign.name}” and waiting for approval or rejection.',
                 'href': draft_href(draft.campaign_id, draft.candidate_id, '#compose')})
-        elif draft.status == 'approved':
+        elif draft.status == 'approved' and sender_id:
             already_sent = (draft.id in sent_tests) if campaign.is_controlled_test else (draft.candidate_id in sent_outreach)
             if already_sent:
                 continue
             if draft.candidate_id in opted_out_recipients:
                 blocked.append({'title': f'Approved message for {who}, who opted out',
-                    'detail': 'Sending is blocked. Reject the revision or archive the campaign.',
+                    'detail': 'Sending is blocked. Archive the campaign if no further action is needed.',
                     'href': draft_href(draft.campaign_id, draft.candidate_id, '#send')})
             else:
                 upcoming.append({'title': f'Approved message ready for {who}',
                     'detail': f'Revision {draft.revision} in “{campaign.name}”. Record consent and send when ready.',
                     'href': draft_href(draft.campaign_id, draft.candidate_id, '#send')})
 
-    return {'blocked': blocked, 'replies': replies if chat_unlocked else [], 'reply_count': len(replies),
+    return {'blocked': blocked, 'replies': replies, 'reply_count': len(replies),
             'next': upcoming}

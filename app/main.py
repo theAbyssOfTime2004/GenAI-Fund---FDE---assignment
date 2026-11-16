@@ -1,4 +1,4 @@
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 import json
 import secrets
@@ -135,6 +135,20 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     templates.env.globals['approval_minutes'] = APPROVAL_MINUTES
     # Approvals are tied to this app process, so a restart always clears them.
     boot_id = secrets.token_hex(16)
+    busy_campaigns = set()
+
+    @contextmanager
+    def campaign_operation(campaign_id):
+        # Used only by async routes on this process's event loop. There is no
+        # await between checking and reserving; keep it through the worker call.
+        if campaign_id in busy_campaigns:
+            raise HTTPException(409, 'An operation is running for this campaign. Wait for it to finish.')
+        ensure_active(campaign_id)
+        busy_campaigns.add(campaign_id)
+        try:
+            yield
+        finally:
+            busy_campaigns.remove(campaign_id)
 
     @app.middleware('http')
     async def private_pages(request, call_next):
@@ -192,7 +206,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             campaigns = db.scalars(select(Campaign).order_by(Campaign.id.desc())).all()
             count = db.scalar(select(func.count()).select_from(Candidate))
             chat = chat_manager.status(chat_owner(request))
-            attention = attention_items(db, chat['unlocked'])
+            attention = attention_items(db, chat['sender_id'] if chat['unlocked'] else None)
         active = [campaign for campaign in campaigns if not campaign.archived_at]
         archived = sorted((campaign for campaign in campaigns if campaign.archived_at),
                           key=lambda campaign: campaign.archived_at, reverse=True)
@@ -381,6 +395,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     async def archive_campaign(request: Request, campaign_id: int):
         form = await checked_form(request)
         restore = form.get('action') == 'restore'
+        if campaign_id in busy_campaigns:
+            raise HTTPException(409, 'An operation is running for this campaign. Archive it after the operation finishes.')
         with sessions.begin() as db:
             campaign = db.get(Campaign, campaign_id)
             if not campaign:
@@ -400,7 +416,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         # Synchronous work is delegated to a thread below; requests do not block
         # FastAPI's event loop while X responds.
         from starlette.concurrency import run_in_threadpool
-        await run_in_threadpool(run_discovery, campaign_id)
+        with campaign_operation(campaign_id):
+            await run_in_threadpool(run_discovery, campaign_id)
         return RedirectResponse(f'/campaigns/{campaign_id}', status_code=303)
 
     def run_discovery(campaign_id):
@@ -488,6 +505,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             proposal_sources = ([source for source in json.loads(proposal.input_snapshot)['sources']
                 if source['source_id'] == proposal.display_result['source_id']] if proposal else [])
             permission = db.get(ContactPermission, (chat_status['sender_id'], candidate_id)) if chat_status['unlocked'] else None
+            tracking = tracking_status(db, chat_status['sender_id'], candidate_id) if chat_status['unlocked'] else None
             attempts = db.scalars(select(SendAttempt).where(SendAttempt.recipient_id == candidate_id)
                                  .order_by(SendAttempt.id.desc())).all()
             setups = db.scalars(select(ConversationSetup).where(ConversationSetup.recipient_id == candidate_id)
@@ -500,7 +518,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             'link': link, 'evidence': evidence, 'draft': current, 'history': history, 'sources': sources,
             'generations': generations, 'llm_configured': settings.llm_configured, 'llm_model': settings.llm_model,
             'proposal': proposal, 'proposal_sources': proposal_sources,
-            'chat': chat_status, 'permission': permission, 'attempts': attempts, 'permission_history': permission_history,
+            'chat': chat_status, 'tracking': tracking, 'permission': permission, 'attempts': attempts, 'permission_history': permission_history,
             'conversation_setups': setups,
             'test_attempts': test_attempts,
             'test_message': f'CONTROLLED TEST #{campaign_id}: This is a message between my own test accounts. Please reply TEST-REPLY-{campaign_id}.',
@@ -539,9 +557,12 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         try:
             draft_id = int(str(form.get('draft_id', '0')))
             from starlette.concurrency import run_in_threadpool
-            await run_in_threadpool(send_approved, sessions, settings, chat_manager, chat_owner(request),
-                campaign_id, candidate_id, draft_id, str(form.get('body_digest', '')), str(form.get('sender_id', '')),
-                form.get('allow_new') == 'yes')
+            with campaign_operation(campaign_id):
+                await run_in_threadpool(send_approved, sessions, settings, chat_manager, chat_owner(request),
+                    campaign_id, candidate_id, draft_id, str(form.get('body_digest', '')), str(form.get('sender_id', '')),
+                    form.get('allow_new') == 'yes')
+        except HTTPException:
+            raise
         except (ChatError, SendBlocked) as exc:
             raise HTTPException(409, str(exc)) from None
         except ValueError:
@@ -565,8 +586,9 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         try:
             previous_id = int(str(form.get('draft_id', '0')))
             from starlette.concurrency import run_in_threadpool
-            await run_in_threadpool(generate_draft, sessions, app.state.llm_client,
-                                   settings.llm_model, campaign_id, candidate_id, previous_id)
+            with campaign_operation(campaign_id):
+                await run_in_threadpool(generate_draft, sessions, app.state.llm_client,
+                                       settings.llm_model, campaign_id, candidate_id, previous_id)
         except DraftConflict as exc:
             raise HTTPException(409, str(exc)) from None
         except ValueError as exc:
