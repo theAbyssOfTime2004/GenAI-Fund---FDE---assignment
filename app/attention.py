@@ -29,6 +29,15 @@ def attention_items(db, sender_id=None):
     def account_rows(model):
         return db.scalars(select(model).where(model.sender_id == sender_id))
 
+    def uncertain_rows(model):
+        # Unknown outcomes are the most safety-relevant item and each record names its
+        # sender, so while Chat is locked they are listed for every sender, labelled.
+        query = select(model).where(model.status == 'unknown')
+        return db.scalars(query.where(model.sender_id == sender_id) if sender_id else query)
+
+    def sender_note(row):
+        return '' if sender_id else f'Sender {row.sender_id}. '
+
     campaigns = {campaign.id: campaign for campaign in db.scalars(select(Campaign))}
     active = {campaign_id for campaign_id, campaign in campaigns.items() if not campaign.archived_at}
     candidates = {candidate.id: candidate for candidate in db.scalars(select(Candidate))}
@@ -44,18 +53,18 @@ def attention_items(db, sender_id=None):
     blocked, replies, upcoming = [], [], []
 
     # 1. Uncertain writes always come first, even in archived campaigns: they block retries.
-    for attempt in (row for row in account_rows(SendAttempt) if row.status == 'unknown'):
+    for attempt in uncertain_rows(SendAttempt):
         draft = drafts.get(attempt.draft_id)
         blocked.append({'title': f'Send outcome unknown for {handle(attempt.recipient_id)}',
-            'detail': 'Check the conversation on X before doing anything else. Retrying is blocked.',
+            'detail': sender_note(attempt) + 'Check the conversation on X before doing anything else. Retrying is blocked.',
             'href': draft_href(draft.campaign_id, attempt.recipient_id, '#send') if draft else '/inbox'})
-    for attempt in (row for row in account_rows(ControlledTestSend) if row.status == 'unknown'):
+    for attempt in uncertain_rows(ControlledTestSend):
         blocked.append({'title': f'Controlled test outcome unknown for {handle(attempt.recipient_id)}',
-            'detail': 'Check the conversation on X. Retrying is blocked.',
+            'detail': sender_note(attempt) + 'Check the conversation on X. Retrying is blocked.',
             'href': draft_href(attempt.campaign_id, attempt.recipient_id, '#send')})
-    for setup in (row for row in account_rows(ConversationSetup) if row.status == 'unknown'):
+    for setup in uncertain_rows(ConversationSetup):
         blocked.append({'title': f'Conversation setup unknown for {handle(setup.recipient_id)}',
-            'detail': 'Key initialization may or may not have reached X. It is not retried automatically.',
+            'detail': sender_note(setup) + 'Key initialization may or may not have reached X. It is not retried automatically.',
             'href': '/inbox/' + setup.recipient_id})
 
     # 2. Failed background-style runs: the latest run per campaign / conversation / candidate.

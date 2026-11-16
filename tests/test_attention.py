@@ -69,7 +69,9 @@ class AttentionTests(unittest.TestCase):
         self.assertEqual(other['blocked'], [])
         self.assertEqual(other['reply_count'], 0)
         self.assertEqual(other['next'][0]['title'], 'Approved message ready for @robot_builder')
-        self.assertEqual(locked, {'blocked': [], 'replies': [], 'reply_count': 0, 'next': []})
+        self.assertEqual((locked['replies'], locked['reply_count'], locked['next']), ([], 0, []))
+        self.assertEqual([(item['title'], item['detail'][:11]) for item in locked['blocked']],
+                         [('Send outcome unknown for @robot_builder', 'Sender 999.')])
         self.assertEqual(len(self.items()['blocked']), 1)
 
     def test_drafts_move_from_review_to_ready_and_disappear_once_sent(self):
@@ -91,7 +93,9 @@ class AttentionTests(unittest.TestCase):
         items = self.items()
         self.assertEqual([item['title'] for item in items['blocked']], ['Send outcome unknown for @robot_builder'])
         self.assertEqual(items['next'], [])
-        self.assertNotIn('Send outcome unknown for @robot_builder', self.client.get('/').text)
+        page = self.client.get('/').text
+        self.assertIn('Send outcome unknown for @robot_builder', page)
+        self.assertIn('Sender 999. Check the conversation on X', page)
 
     def test_opted_out_recipient_turns_ready_message_into_blocked_item(self):
         self.add_draft('approved')

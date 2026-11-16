@@ -101,5 +101,10 @@ are excluded; the recording is delivered separately.
 - Source ZIP regenerated after the fixes, including the current README, write-up,
   attention module, templates, tests and migration 0008. Manifest and current-source
   comparison are checked during packaging verification.
+- Follow-up: unknown send/setup outcomes are listed for every sender (labelled)
+  while Chat is locked; `run.py` access logging is off again; WRITEUP.pdf was
+  re-rendered from WRITEUP.md so its text layer reads in order (one A4 page).
+  Application suite: 124 tests passed; shared ledger: 2 tests passed. The source
+  ZIP was rebuilt afterwards and every packaged file matched the working tree.
 - Optional Chat SDK remains unavailable to this sandbox check; existing live
   evidence and clean-install/new-recipient limitations above still apply.

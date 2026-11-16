@@ -108,13 +108,14 @@ act on it:
 
 | Group | Shows |
 | --- | --- |
-| Blocked or failed | Unknown send, controlled-test or conversation-setup outcomes (shown for the unlocked sender, including archived campaigns); latest failed/interrupted discovery, sync or AI attempt; approved messages for recipients who opted out |
+| Blocked or failed | Unknown send, controlled-test or conversation-setup outcomes, including archived campaigns (the unlocked sender's; every sender's, labelled, while Chat is locked); latest failed/interrupted discovery, sync or AI attempt; approved messages for recipients who opted out |
 | Replies waiting for you | Conversations whose latest verified message is from the recipient. Only the unlocked sender's conversations are counted and listed. Message text is never shown here |
 | Next decisions | Saved revisions awaiting approval and approved messages not yet sent, in active campaigns |
 
-Sender-specific send outcomes, sync failures, opt-outs, replies and approved-message
-actions use the currently unlocked sender. While locked, these are hidden with an
-unlock prompt; campaign failures and drafts awaiting review remain visible.
+Sync failures, opt-outs, replies and approved-message actions use the currently
+unlocked sender. While locked, these are hidden with an unlock prompt; unknown
+outcomes stay visible for every sender with the sender ID shown, and campaign
+failures and drafts awaiting review remain visible.
 Replies are detected from the last sync, so sync a conversation to refresh them.
 
 ## Archiving campaigns

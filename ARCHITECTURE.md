@@ -65,8 +65,9 @@ or account ID reuses it, so repeat tests stay in one revision history.
 
 The home page's attention summary (`app/attention.py`) is derived from stored send,
 setup, run, draft, permission and verified-message records. It makes no network
-calls and never renders private message text; reply handles are listed only while
-Chat is unlocked.
+calls and never renders private message text. Sender-specific items (replies,
+opt-outs, sync failures, approved messages) use only the unlocked sender; unknown
+send/setup outcomes are listed for every sender, labelled, while Chat is locked.
 
 Archiving sets `Campaign.archived_at` (migration `0008`). Archived campaigns stay
 readable and keep every record; discovery, review, draft, generation and send routes
