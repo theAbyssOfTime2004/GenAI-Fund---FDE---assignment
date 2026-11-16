@@ -88,3 +88,18 @@ The source packager uses an explicit allowlist plus a basic credential-format
 scan. Its SHA-256 manifest verifies packaged contents, not correctness or a complete
 security audit. Runtime data, tokens, passcodes, private screenshots and Git history
 are excluded; the recording is delivered separately.
+
+## Review fixes verification
+
+- Application suite: 124 tests passed in 108.073 seconds after the review fixes;
+  shared ledger: 2 tests passed. Startup/restart check passed with migration 0008.
+- Added regression checks for archive during send preparation, archive-state
+  recheck before reservation, guard release on failure, sender-specific attention,
+  verified reply progress and old replies not completing a new controlled revision.
+- Campaign operation coordination assumes one app process (the run.py default).
+  No live X messages or API reads were issued for these checks.
+- Source ZIP regenerated after the fixes, including the current README, write-up,
+  attention module, templates, tests and migration 0008. Manifest and current-source
+  comparison are checked during packaging verification.
+- Optional Chat SDK remains unavailable to this sandbox check; existing live
+  evidence and clean-install/new-recipient limitations above still apply.

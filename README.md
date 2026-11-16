@@ -95,7 +95,9 @@ authentication or production deployment hardening.
 
 The message page shows a progress bar for these steps (Shortlist, Save draft,
 Approve, Unlock Chat, Record consent, Send, Track reply) with the next action and
-a link to it. It only reflects stored state; it never enables an action. Longer
+a link to it. It only reflects stored state; it never enables an action. Track reply completes
+after a verified reply to the tracked send; an earlier controlled-test reply does
+not complete a new revision. Longer
 policy explanations are folded under expandable **How … works** sections.
 
 ## Needs attention
@@ -106,10 +108,13 @@ act on it:
 
 | Group | Shows |
 | --- | --- |
-| Blocked or failed | Unknown send, controlled-test or conversation-setup outcomes (always shown, even in archived campaigns); latest failed/interrupted discovery, sync or AI attempt; approved messages for recipients who opted out |
-| Replies waiting for you | Conversations whose latest verified message is from the recipient. While Chat is locked only the count is shown; handles appear after unlock. Message text is never shown here |
+| Blocked or failed | Unknown send, controlled-test or conversation-setup outcomes (shown for the unlocked sender, including archived campaigns); latest failed/interrupted discovery, sync or AI attempt; approved messages for recipients who opted out |
+| Replies waiting for you | Conversations whose latest verified message is from the recipient. Only the unlocked sender's conversations are counted and listed. Message text is never shown here |
 | Next decisions | Saved revisions awaiting approval and approved messages not yet sent, in active campaigns |
 
+Sender-specific send outcomes, sync failures, opt-outs, replies and approved-message
+actions use the currently unlocked sender. While locked, these are hidden with an
+unlock prompt; campaign failures and drafts awaiting review remain visible.
 Replies are detected from the last sync, so sync a conversation to refresh them.
 
 ## Archiving campaigns
@@ -121,7 +126,9 @@ a campaign is read-only: discovery, review decisions, drafting, AI generation an
 sending are refused until you **Restore** it. Drafts, consent records, send and
 sync history are kept, and sender/recipient send guards still apply across all
 campaigns. Recording a contact status (for example an opt-out) remains possible.
-A campaign cannot be archived while its discovery run is in progress.
+A campaign cannot be archived while discovery, AI generation or sending is in
+progress. Retry archiving after the operation finishes. Run one application
+process, as `run.py` does: operation coordination is local to that process.
 
 ## Session approvals
 

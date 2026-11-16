@@ -127,3 +127,18 @@ Tests substitute X/LLM/Chat boundaries to check approval, consent, concurrency,
 unknown outcomes, source validation and reply verification. Native SDK smoke tests
 cover real cryptographic operations with ephemeral keys. Only the separately
 listed UI checks in [VALIDATION.md](VALIDATION.md) are claims of live operation.
+
+## Review fixes
+
+Campaign operations reserve an in-process slot across discovery, AI generation
+and sending. Archive refuses while that slot is occupied; completion or failure
+releases it. This assumes the single application process started by run.py, not
+multiple workers. The shared send gate also rechecks archived state before
+reserving any initial or controlled send. Existing durable send reservations
+remain unchanged.
+
+Attention queries scope sender-specific records to the unlocked sender. Locked
+views show campaign decisions and an unlock prompt, without aggregating private
+reply counts across accounts. Message progress uses verified tracking and matches
+the tracked message to the displayed controlled revision before completing Track
+reply. It never grants sending permission.

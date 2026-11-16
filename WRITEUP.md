@@ -43,7 +43,7 @@ their history but refuse changes. The discovery keyword screen is preliminary an
 noisy; the AI fit assessment runs per candidate when drafting.
 
 The operator confirmed real discovery, A-to-B receipt, B's reply, and a repeated
-sync with zero new events. 118 automated tests cover approval, consent,
+sync with zero new events. 124 automated tests cover approval, consent,
 deduplication, source validation, key handling, uncertain outcomes, session
 approvals, archiving and the attention summary. New-conversation setup has
 fake-boundary tests and real SDK cryptographic checks with ephemeral keys, but no
