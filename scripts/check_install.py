@@ -27,10 +27,10 @@ def main():
                     response = client.get(path)
                     assert response.status_code == 200, path
                 with app.state.sessions() as db:
-                    assert db.execute(text('SELECT version_num FROM alembic_version')).scalar_one() == '0008'
+                    assert db.execute(text('SELECT version_num FROM alembic_version')).scalar_one() == '0009'
                     assert {'controlled_test_sends', 'conversation_setups', 'chat_events', 'drafts'}.issubset(
                         inspect(db.connection()).get_table_names())
-                print(f'PASS startup/restart {restart + 1}: migration 0008, health and local pages; no credentials/network.')
+                print(f'PASS startup/restart {restart + 1}: migration 0009, health and local pages; no credentials/network.')
     try:
         load_sdk(settings)
         print('PASS optional native Chat SDK import: 0.7.2')

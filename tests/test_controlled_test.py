@@ -147,6 +147,18 @@ class ControlledTestTests(unittest.TestCase):
         self.assertEqual(renamed.headers['location'], first + '?existing=account')
         self.assertEqual((self.x.lookup_calls, self.count(Campaign)), (2, 1))
 
+    def test_controlled_test_rejects_first_outreach_basis(self):
+        self.create_test()
+        self.save_approve()
+        self.unlock()
+        self.assertNotIn('value="first_outreach"', self.client.get(self.url).text)
+        self.assertEqual(self.permission('first_outreach').status_code, 409)
+        with self.app.state.sessions.begin() as db:
+            from app.models import ContactPermission
+            db.merge(ContactPermission(sender_id='999', recipient_id='123', status='first_outreach', evidence='Forced row.'))
+        self.assertEqual(self.send_test().status_code, 409)
+        self.assertEqual(self.backend.posts, 0)
+
     def test_controlled_send_needs_only_the_single_ownership_confirmation(self):
         self.create_test()
         self.save_approve()

@@ -19,17 +19,43 @@ def body_digest(body):
     return hashlib.sha256(body.encode('utf-8')).hexdigest()
 
 
-def record_permission(sessions, sender_id, recipient_id, status, evidence):
-    if status not in ('unknown', 'consented', 'opted_out', 'already_contacted'):
+PERMISSION_STATUSES = ('unknown', 'consented', 'first_outreach', 'opted_out', 'already_contacted')
+# Statuses that allow one approved send. 'first_outreach' is the operator's documented
+# basis for a single warm introduction to someone not yet contacted; controlled tests
+# still require 'consented' (ownership of the receiver account).
+SENDABLE_STATUSES = ('consented', 'first_outreach')
+
+
+def check_first_outreach_history(db, sender_id, recipient_id, permission):
+    opted_out = (permission is not None and permission.status == 'opted_out') or db.scalar(
+        select(PermissionEvent.id).where(PermissionEvent.sender_id == sender_id,
+            PermissionEvent.recipient_id == recipient_id, PermissionEvent.status == 'opted_out').limit(1))
+    if opted_out:
+        raise SendBlocked('This account pair has an opt-out history. First outreach is not available; '
+                          'record new explicit consent with its source, date and scope before considering contact again.')
+
+
+def record_permission(sessions, sender_id, recipient_id, status, evidence, controlled_test=False):
+    if status not in PERMISSION_STATUSES:
         raise SendBlocked('Invalid contact permission status.')
+    if controlled_test and status == 'first_outreach':
+        raise SendBlocked('Controlled tests record ownership of the receiver account as consent, not first outreach.')
     evidence = evidence.strip()
     if not 10 <= len(evidence) <= 1500:
-        raise SendBlocked('Describe the consent, opt-out or contact history in 10-1500 characters. For consent, include its source, date and outreach scope; account ownership is valid for your own test account.')
+        raise SendBlocked('Describe the contact basis in 10-1500 characters: for consent its source, date and scope; for first outreach why this person and why now; or the opt-out / contact history. Account ownership is valid for your own test account.')
     with sessions.begin() as db:
         db.connection().exec_driver_sql('BEGIN IMMEDIATE')
         permission = db.get(ContactPermission, (sender_id, recipient_id))
         if permission and permission.status == 'already_contacted' and status != 'already_contacted':
             raise SendBlocked('Already-contacted recipients cannot receive another first outreach in this prototype.')
+        if status == 'first_outreach':
+            check_first_outreach_history(db, sender_id, recipient_id, permission)
+        # Preserve an older/imported opt-out even if it predates the event log.
+        if permission and permission.status == 'opted_out' and not db.scalar(select(PermissionEvent.id).where(
+                PermissionEvent.sender_id == sender_id, PermissionEvent.recipient_id == recipient_id,
+                PermissionEvent.status == 'opted_out').limit(1)):
+            db.add(PermissionEvent(sender_id=sender_id, recipient_id=recipient_id, status='opted_out',
+                evidence=permission.evidence, created_at=permission.updated_at))
         if permission is None:
             permission = ContactPermission(sender_id=sender_id, recipient_id=recipient_id)
             db.add(permission)
@@ -56,8 +82,12 @@ def check_send(db, sender_id, campaign_id, recipient_id, draft_id, expected_dige
             or draft.decided_at is None or body_digest(draft.body) != expected_digest):
         raise SendBlocked('Only the exact current approved revision of a shortlisted candidate can be sent. Reload and review before sending.')
     permission = db.get(ContactPermission, (sender_id, recipient_id))
-    if permission is None or permission.status != 'consented':
-        raise SendBlocked('Send blocked: record explicit recipient consent (or your own test-account ownership) first. Opt-out and already-contacted states block sending.')
+    allowed = ('consented',) if campaign.is_controlled_test else SENDABLE_STATUSES
+    if permission is None or permission.status not in allowed:
+        raise SendBlocked('Send blocked: record a contact basis first: explicit consent, your own test-account ownership, '
+                          'or (normal campaigns only) an approved first outreach. Opt-out and already-contacted states block sending.')
+    if permission.status == 'first_outreach':
+        check_first_outreach_history(db, sender_id, recipient_id, permission)
     previous = db.scalar(select(SendAttempt).where(SendAttempt.sender_id == sender_id,
                                                   SendAttempt.recipient_id == recipient_id))
     if previous and previous.id != reserved_attempt_id:

@@ -119,7 +119,7 @@ class GenerationRun(Base):
 
 class ContactPermission(Base):
     __tablename__ = 'contact_permissions'
-    __table_args__ = (CheckConstraint("status IN ('unknown', 'consented', 'opted_out', 'already_contacted')", name='permission_status'),)
+    __table_args__ = (CheckConstraint("status IN ('unknown', 'consented', 'first_outreach', 'opted_out', 'already_contacted')", name='permission_status'),)
     sender_id: Mapped[str] = mapped_column(String(30), primary_key=True)
     recipient_id: Mapped[str] = mapped_column(ForeignKey('candidates.id'), primary_key=True)
     status: Mapped[str] = mapped_column(String(30), default='unknown')

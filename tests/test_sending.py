@@ -13,7 +13,7 @@ import send_ledger
 from app.chat import ChatError, ChatSessions
 from app.config import ROOT, Settings
 from app.main import create_app
-from app.models import Campaign, ContactPermission, SendAttempt, utcnow
+from app.models import Campaign, ContactPermission, PermissionEvent, SendAttempt, utcnow
 from app.sending import SendBlocked, body_digest, record_permission, send_approved
 from tests import test_drafting, test_web
 
@@ -116,6 +116,89 @@ class SendingTests(unittest.TestCase):
         self.assertIn('Delivery and read status are not confirmed', page.text)
         self.assertEqual(self.send().status_code, 409)
         self.assertEqual(self.backend.posts, 1)
+
+    def test_first_outreach_basis_allows_exactly_one_send_and_opt_out_still_blocks(self):
+        self.unlock()
+        page = self.client.get(self.url).text
+        self.assertIn('value="first_outreach"', page)
+        self.assertEqual(self.permission('first_outreach').status_code, 200)
+        self.assertIn('Contact basis<span class="sr-only"> (done)', self.client.get(self.url).text)
+        self.assertEqual(self.send().status_code, 200)
+        self.assertEqual(self.attempt().status, 'accepted')
+        self.assertEqual(json.loads(self.attempt().permission_snapshot)['status'], 'first_outreach')
+        self.assertEqual(self.send().status_code, 409)
+        self.assertEqual(self.backend.posts, 1)
+
+    def test_opt_out_history_blocks_direct_and_unknown_first_outreach_transitions(self):
+        self.unlock()
+        self.assertEqual(self.permission('opted_out').status_code, 200)
+        self.assertEqual(self.permission('first_outreach').status_code, 409)
+        self.assertEqual(self.permission('unknown').status_code, 200)
+        self.assertEqual(self.permission('first_outreach').status_code, 409)
+        self.assertEqual(self.send().status_code, 409)
+        self.assertEqual((self.backend.prepares, self.backend.posts), (0, 0))
+        with self.app.state.sessions() as db:
+            self.assertEqual(db.get(ContactPermission, ('999', '123')).status, 'unknown')
+            self.assertEqual(list(db.scalars(select(PermissionEvent.status))), ['opted_out', 'unknown'])
+
+    def test_send_rechecks_opt_out_history_for_forced_first_outreach_row(self):
+        self.unlock()
+        self.permission('opted_out')
+        with self.app.state.sessions.begin() as db:
+            db.get(ContactPermission, ('999', '123')).status = 'first_outreach'
+        self.assertEqual(self.send().status_code, 409)
+        self.assertEqual((self.backend.prepares, self.backend.posts), (0, 0))
+
+    def test_new_explicit_consent_after_opt_out_can_allow_one_send(self):
+        self.unlock()
+        self.permission('opted_out')
+        self.permission('unknown')
+        response = self.client.post(self.path + '/candidates/123/permission', data={
+            'csrf': self.token(self.url), 'sender_id': '999', 'status': 'consented',
+            'evidence': 'New explicit consent in our test chat on 2026-11-16 for this one test message.'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.send().status_code, 200)
+        self.assertEqual(self.send().status_code, 409)
+        self.assertEqual(self.backend.posts, 1)
+
+    def test_opt_out_history_is_checked_again_after_preparation(self):
+        self.unlock()
+        self.permission('first_outreach')
+        def opt_out_then_force_first():
+            record_permission(self.app.state.sessions, '999', '123', 'opted_out', 'Recipient requested no contact.')
+            with self.app.state.sessions.begin() as db:
+                db.get(ContactPermission, ('999', '123')).status = 'first_outreach'
+        self.backend.prepare_hook = opt_out_then_force_first
+        self.assertEqual(self.send().status_code, 409)
+        self.assertEqual(self.backend.posts, 0)
+        self.assertIsNone(self.attempt())
+
+    def test_legacy_opt_out_without_event_survives_unknown_transition(self):
+        self.unlock()
+        with self.app.state.sessions.begin() as db:
+            db.add(ContactPermission(sender_id='999', recipient_id='123', status='opted_out',
+                                     evidence='Legacy opt-out, no event record.'))
+        self.assertEqual(self.permission('unknown').status_code, 200)
+        self.assertEqual(self.permission('first_outreach').status_code, 409)
+        self.assertEqual(self.backend.posts, 0)
+
+    def test_other_sender_opt_out_does_not_block_first_outreach(self):
+        self.unlock()
+        record_permission(self.app.state.sessions, '888', '123', 'opted_out', 'Opted out for another sender.')
+        self.assertEqual(self.permission('first_outreach').status_code, 200)
+        page = self.client.get(self.url).text
+        self.assertIn('under the recorded contact basis', page)
+        self.assertNotIn('to this consenting recipient', page)
+        self.assertNotIn('and separately recorded recipient consent.', page)
+        self.assertEqual(self.send().status_code, 200)
+        self.assertEqual(self.backend.posts, 1)
+
+    def test_opted_out_after_first_outreach_basis_blocks_sending(self):
+        self.unlock()
+        self.permission('first_outreach')
+        self.permission('opted_out')
+        self.assertEqual(self.send().status_code, 409)
+        self.assertEqual(self.backend.posts, 0)
 
     def test_gates_block_before_any_chat_preparation(self):
         self.assertEqual(self.send().status_code, 409)  # locked

@@ -19,7 +19,7 @@
 </section>
 {% if generations %}{% with assessment=generations[0].display_result %}{% include "assessment.html" %}{% endwith %}{% endif %}
 {% endif %}
-<details class="more"><summary>Revision and approval rules</summary><p class="notice">{{ 'Compose a controlled test message for your owned recipient. No project evidence is required.' if campaign.is_controlled_test else 'Compose a message using the sources below.' }} Approval applies to the saved revision. Editing creates a new revision requiring approval. Sending uses the exact approved revision and separately recorded recipient consent.</p></details>
+<details class="more"><summary>Revision and approval rules</summary><p class="notice">{{ 'Compose a controlled test message for your owned recipient. No project evidence is required.' if campaign.is_controlled_test else 'Compose a message using the sources below.' }} Approval applies to the saved revision. Editing creates a new revision requiring approval. Sending uses the exact approved revision and {{ 'separately recorded test-account ownership as consent' if campaign.is_controlled_test else 'a separately recorded contact basis (explicit consent or eligible first outreach)' }}.</p></details>
 {% if link.review_state != 'shortlisted' %}<p class="notice error">Shortlist this candidate to compose or review a message.</p>{% endif %}
 {% if not campaign.is_controlled_test %}
 <section class="panel"><h2>Public evidence</h2><p class="help">Profile bio (self-reported, not independently verified)</p><blockquote>{{ candidate.bio }}</blockquote><a href="https://x.com/i/user/{{ candidate.id }}" target="_blank" rel="noopener noreferrer">Profile source</a>

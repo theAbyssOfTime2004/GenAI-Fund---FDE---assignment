@@ -530,18 +530,20 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         try:
             with sessions() as db:
                 draft_candidate(db, campaign_id, candidate_id)
+                campaign = db.get(Campaign, campaign_id)
+                controlled = bool(campaign and campaign.is_controlled_test)
             from starlette.concurrency import run_in_threadpool
             await run_in_threadpool(save_permission, chat_owner(request), candidate_id,
-                str(form.get('sender_id', '')), str(form.get('status', '')), str(form.get('evidence', '')))
+                str(form.get('sender_id', '')), str(form.get('status', '')), str(form.get('evidence', '')), controlled)
         except (ChatError, SendBlocked) as exc:
             raise HTTPException(409, str(exc)) from None
         return RedirectResponse(f'/campaigns/{campaign_id}/candidates/{candidate_id}/draft', status_code=303)
 
-    def save_permission(owner, candidate_id, sender_id, status, evidence):
+    def save_permission(owner, candidate_id, sender_id, status, evidence, controlled=False):
         with chat_manager.lease(owner) as backend:
             if sender_id != backend.sender_id:
                 raise SendBlocked('Sender changed. Reload before recording permission.')
-            record_permission(sessions, backend.sender_id, candidate_id, status, evidence)
+            record_permission(sessions, backend.sender_id, candidate_id, status, evidence, controlled)
 
     @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/send')
     async def send_message(request: Request, campaign_id: int, candidate_id: str):
