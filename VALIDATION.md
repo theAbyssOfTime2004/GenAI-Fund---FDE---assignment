@@ -1,0 +1,81 @@
+# Validation record
+
+Updated November 16, 2026. Claims below distinguish observed account behavior
+from tests with substituted services. No external send was performed while
+preparing this documentation/package.
+
+## Live evidence reported by the operator
+
+| Check | Result |
+| --- | --- |
+| Topic discovery in the web UI | 10 profiles and 10 posts stored for robotics query |
+| Local AI provider | vLLM on port 8000, `qwen3-4b` alias exercised during development |
+| Controlled owned-account initial send | A sent; operator confirmed B received |
+| Reply sync | B replied; UI showed verified history and `Tracking: replied` |
+| Repeat sync without another message | Complete, 2 pages, 0 new events; `replied` unchanged |
+
+The supplied screenshots are private development evidence and are excluded from
+the submission archive. The recorded demo has not yet been created.
+
+## Automated and local checks
+
+Commands from the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+.\.venv\Scripts\python.exe -m unittest test_send_ledger
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m scripts.check_install
+.\.venv\Scripts\python.exe -m scripts.package_submission
+```
+
+- Application suite: final handoff rerun passed all 102 tests in 146.135 seconds.
+- Shared initial-send ledger: 2 tests passed in this handoff run.
+- Existing Python environment: `pip check` reported no broken requirements.
+- Credential-free install check: temporary SQLite created/upgraded to `0007`;
+  startup and restart returned 200 for health, home, new campaign, controlled
+  test, settings and inbox. Network access is replaced with a rejecting stub.
+- Native SDK cryptographic checks in the preceding implementation stage used
+  ephemeral keys, verified bindings, key wrapping and encrypted-message creation.
+  They did not register keys, call message POST, or use a real passcode.
+- WRITEUP.pdf has one A4 page; text and rendered layout inspected.
+- Initial source archive: all 70 file hashes matched its SHA-256 manifest;
+  excluded runtime/credential paths were absent.
+- Extracted source archive: the credential-free startup/restart check also passed
+  using the existing Python environment. This verifies packaging, not a fresh
+  dependency installation; the optional SDK is absent from that source copy.
+
+Coverage includes consent/approval gates, stale revisions, newline duplicate
+handling, malicious/unverifiable AI sources, profile/project evidence separation,
+controlled repeats, unknown writes, new-conversation preconditions, key handling,
+unverified events and reply timestamps. Fake-provider tests are not live delivery
+or provider interoperability evidence.
+
+## Clean installation limit
+
+A fresh virtual environment and allowlisted source copy were created. Installing
+the locked dependencies could not complete here: network access failed with
+Windows socket permission error 10013; the escalated attempt returned Access is
+denied. This is an environment restriction, not evidence that the locked package
+versions are unavailable. Therefore no measured clean-install time or verified
+under-15-minute claim is made. The existing working environment passed the checks
+above. A reviewer should run the documented install on a machine with package
+index access and pre-provisioned X/model prerequisites.
+
+The sandbox could not load the existing `.local/sdk` package normally during this
+handoff check. The optional-SDK line is informational and is not a native SDK
+compatibility pass. A clean install of requirements-chat.txt is still required
+for source-only recipients who want to send.
+
+## Explicitly outstanding
+
+- Actual 3-5 minute demo recording and final submission review.
+- Live new-recipient initialization: no third owned X account was available.
+- Fresh dependency download/install and timing under normal network permissions.
+- Non-Windows platforms, other hosted models and production multi-user deployment.
+- Live cross-client initialization races and comprehensive uncertain-write recovery.
+
+The source packager uses an explicit allowlist plus a basic credential-format
+scan. Its SHA-256 manifest verifies packaged contents, not correctness or a complete
+security audit. Runtime data, tokens, passcodes, private screenshots and Git history
+are excluded; the recording is delivered separately.

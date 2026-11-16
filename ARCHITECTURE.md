@@ -1,0 +1,111 @@
+# Architecture
+
+## Runtime and ownership
+
+`run.py` starts `app.main.create_app()` on loopback port 3000. FastAPI serves
+Jinja2 forms, with blocking service work run outside the event loop. SQLAlchemy
+sessions persist SQLite state; Alembic upgrades through `0007` at startup.
+Startup recovers interrupted workflow attempts conservatively; it does not send
+messages or contact external providers. This is one operator's local workspace.
+
+Configuration comes from `.env` and environment variables. `.local` holds tokens,
+application DB, shared send ledger and browser-session secret. The OAuth CLI and
+web share this default location. Custom `APP_DATA_DIR` only affects web storage.
+
+## Evidence to approval
+
+Campaigns contain a declared audience and bounded topic/seed discovery settings.
+Discovery stores profiles/posts and merges repeated user IDs. Keyword screening
+is preliminary; the human shortlists. Controlled-test campaigns instead bind an
+owned recipient through direct lookup and never claim audience qualification.
+
+The AI graph assesses candidate fit and evidence strength independently. Input
+includes campaign audience, public bio and up to three recent posts. Code assigns
+opaque references to available excerpts; the model selects references rather than
+inventing quote text. Selected sources are resolved back to exact evidence.
+Self-reported roles are identified as such. A relevant role can justify exploratory
+language; project-specific language needs supporting project work. Insufficient
+evidence returns a research outcome without rejecting the candidate.
+
+A writer proposes an opening; the app adds its fixed GenAI Fund invitation. A
+reviewer checks the complete message against selected evidence. One rewrite is
+allowed, then a fixed grounded template is used if writing/review fails. At most
+five calls run, each with 1,200 output tokens. There are no model tools, external
+retrieval or remote graph tracing. Untrusted source instructions remain data.
+Structural validation and references reduce risk; model review is not a truth
+guarantee. Private messages never enter this pipeline.
+
+`GenerationRun` stores the attempt/suggestion. It does not create `Draft` revisions.
+Only explicit Save creates an immutable revision with its evidence snapshot;
+optimistic base-revision checks reject stale forms. Line endings are normalized
+for duplicate detection. Approval binds to that saved revision. Editing requires
+new approval; sending resolves the approved saved text, not browser-submitted text.
+
+## Consent and send state
+
+Contact permission is sender/recipient scoped across campaigns. Unknown,
+consented and opted-out states are recorded separately from draft approval.
+The operator records evidence/date/scope; open DMs or a follow are not inferred
+consent. Normal send requires shortlist, saved approval, consent, sender identity,
+fresh Chat unlock and an unreserved initial recipient slot.
+
+The database's `SendAttempt` uniqueness and shared `send_ledger.py` ledger reserve
+sender/recipient before external writes. The shared ledger also covers CLI sends.
+Pending/unknown outcomes block retries. Because SQLite transactions and X writes
+cannot be atomic, a crash can conservatively block a send that never reached X.
+This is duplicate prevention, not a claim of exactly-once network delivery.
+
+Controlled repeats use `ControlledTestSend` and separate ledger reservations.
+They require an accepted prior contact, a distinct saved/approved test message,
+explicit ownership/recipient confirmation and current consent. They do not delete
+initial reservations or allow ordinary campaigns to resend. Unknown attempts,
+duplicate body/revision and reused remote message IDs remain blocked.
+
+## Chat cryptography boundary
+
+The optional native `chatxdk==0.7.2` adapter recovers A's keys using A's passcode.
+Unlock state is in memory, bound to the browser session and expires after ten
+minutes. B contributes public keys only; B's passcode is never requested. No
+passcode or unlocked private/conversation key is persisted. Mutable buffers are
+cleared on lock/expiry; immutable Python copies limit erasure guarantees.
+
+Existing-conversation sends verify peer key bindings and recover existing key
+history. They never deliberately replace missing/unrecoverable existing keys.
+New-conversation initialization is explicit opt-in and only allowed when history
+is empty/not-found and metadata returns not-found. Verified key bindings are used
+to prepare an in-memory conversation key, wrapped recipient/sender keys and signed
+payloads. Identity and absence are checked again with the same access token before
+writing. The acknowledged canonical conversation ID is checked before sending.
+Wrapped keys/signatures may be persisted; raw keys are not. A concurrent external
+client can still race this check: the API supplies no cross-client atomic absence
+reservation. New-recipient live validation remains outstanding.
+
+## Inbox and reply tracking
+
+Inbox contains stored candidates/conversations, not an account-wide inbox crawler.
+Each approved sync reads up to three pages of ten events plus key metadata.
+Pages commit independently with cursors. Continue resumes; latest restarts a scan
+and replaces the continuation cursor after a successful page. Existing messages
+are retained and deduplicated; end-of-scan is not a complete-history guarantee.
+
+SDK verification results must match original ciphertext (`original_b64`) or an
+unambiguous sequence ID before text is persisted. Unknown/invalid/unverified
+events never become trusted message bodies. `replied` requires verified recipient
+text with a known timestamp after the tracked outbound message. Own messages,
+earlier text, reactions, edits and system events do not qualify. A matching
+outbound event can verify an uncertain send was observed, but never clears its
+reservation or enables an automatic retry. Controlled tests track their latest send.
+
+## Storage and operational limits
+
+Public evidence and revision snapshots are local SQLite records. Verified private
+text is also plaintext locally; the UI hides it while locked. OAuth tokens and the
+session secret are local files. No database encryption, multi-user auth, webhook
+consumer, automatic follow-up, automatic opt-out classification or message
+edit/delete/TTL propagation is implemented. The operator reviews opt-outs and
+updates contact permission. Backups must protect the entire `.local` directory.
+
+Tests substitute X/LLM/Chat boundaries to check approval, consent, concurrency,
+unknown outcomes, source validation and reply verification. Native SDK smoke tests
+cover real cryptographic operations with ephemeral keys. Only the separately
+listed UI checks in [VALIDATION.md](VALIDATION.md) are claims of live operation.
