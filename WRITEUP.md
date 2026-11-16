@@ -27,8 +27,9 @@ applies to that exact saved text. Private conversations never enter AI inputs.
 I prioritized observable, deliberate actions over unattended volume. Paid X reads
 and AI evidence sharing need UI confirmation, per action or through a revocable
 60-minute session approval that a restart clears; every send still needs its own
-typed recipient confirmation. All operations have request bounds. Recipient
-permission is separate from operator approval. The Chat integration unlocks only
+typed recipient confirmation. All operations have request bounds. Each recipient
+needs a recorded contact basis separate from draft approval: explicit consent, or
+an operator-approved first outreach that allows exactly one introduction. The Chat integration unlocks only
 sender A with A's passcode; recipient B supplies public keys, so people without X
 Chat keys cannot be reached through this path, and the app says so instead of
 falling back. Private keys stay in memory with short expiry. Local private message
@@ -43,7 +44,7 @@ their history but refuse changes. The discovery keyword screen is preliminary an
 noisy; the AI fit assessment runs per candidate when drafting.
 
 The operator confirmed real discovery, A-to-B receipt, B's reply, and a repeated
-sync with zero new events. 124 automated tests cover approval, consent,
+sync with zero new events. 128 automated tests cover approval, contact basis,
 deduplication, source validation, key handling, uncertain outcomes, session
 approvals, archiving and the attention summary. New-conversation setup has
 fake-boundary tests and real SDK cryptographic checks with ephemeral keys, but no

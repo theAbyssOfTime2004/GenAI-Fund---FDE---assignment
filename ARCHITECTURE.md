@@ -4,7 +4,7 @@
 
 `run.py` starts `app.main.create_app()` on loopback port 3000. FastAPI serves
 Jinja2 forms, with blocking service work run outside the event loop. SQLAlchemy
-sessions persist SQLite state; Alembic upgrades through `0008` at startup.
+sessions persist SQLite state; Alembic upgrades through `0009` at startup.
 Startup recovers interrupted workflow attempts conservatively; it does not send
 messages or contact external providers. This is one operator's local workspace.
 
@@ -43,11 +43,14 @@ new approval; sending resolves the approved saved text, not browser-submitted te
 
 ## Consent and send state
 
-Contact permission is sender/recipient scoped across campaigns. Unknown,
-consented and opted-out states are recorded separately from draft approval.
-The operator records evidence/date/scope; open DMs or a follow are not inferred
-consent. Normal send requires shortlist, saved approval, consent, sender identity,
-fresh Chat unlock and an unreserved initial recipient slot.
+Contact permission is sender/recipient scoped across campaigns and recorded
+separately from draft approval. Statuses are unknown, consented, first_outreach,
+opted_out and already_contacted (migration `0009` added first_outreach). The
+operator records the basis and evidence; open DMs or a follow are not inferred
+consent. Normal send requires shortlist, saved approval, a consented or
+first_outreach basis, sender identity, fresh Chat unlock and an unreserved initial
+recipient slot, so first outreach yields at most one message per sender/recipient.
+Controlled tests accept only consented (owned receiver) and refuse first_outreach.
 
 The database's `SendAttempt` uniqueness and shared `send_ledger.py` ledger reserve
 sender/recipient before external writes. The shared ledger also covers CLI sends.
@@ -143,3 +146,9 @@ views show campaign decisions and an unlock prompt, without aggregating private
 reply counts across accounts. Message progress uses verified tracking and matches
 the tracked message to the displayed controlled revision before completing Track
 reply. It never grants sending permission.
+
+First-outreach eligibility checks sender/recipient opt-out history when recording
+the basis and again at each send gate, including after preparation. Changing the
+current status to unknown cannot erase the restriction. Older opt-out rows without
+event history are preserved in the log before a status transition. New explicit
+consent may authorize contact, subject to the unchanged send ledger restrictions.

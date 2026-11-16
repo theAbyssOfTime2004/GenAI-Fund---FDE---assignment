@@ -106,5 +106,23 @@ are excluded; the recording is delivered separately.
   re-rendered from WRITEUP.md so its text layer reads in order (one A4 page).
   Application suite: 124 tests passed; shared ledger: 2 tests passed. The source
   ZIP was rebuilt afterwards and every packaged file matched the working tree.
+- First-outreach contact basis (migration `0009`): normal campaigns may send one
+  operator-approved introduction without prior consent; controlled tests still
+  require consent. Added regression checks for exactly one send, opt-out after the
+  basis, controlled-test refusal, and the migration preserving existing rows. The
+  migration was also applied to a copy of the operator database (rows unchanged)
+  before the live file, which was backed up first. Application suite: 128 tests
+  passed; shared ledger: 2 tests passed. First outreach to a real new recipient
+  has not been sent; it relies on the untested new-conversation path.
 - Optional Chat SDK remains unavailable to this sandbox check; existing live
   evidence and clean-install/new-recipient limitations above still apply.
+
+## First-outreach opt-out regression fix
+
+Application suite: 134 tests passed in 28.182 seconds; shared ledger: 2 tests
+passed. Startup/restart passed with migration 0009. Regression checks cover direct
+and unknown-mediated opt-out transitions, forced permission rows, history changes
+during preparation, legacy opt-outs without event records, fresh explicit consent,
+and sender isolation. UI wording distinguishes contact basis from controlled-test
+ownership consent. No live X send or read was performed for these checks.
+The source ZIP was regenerated after the fix and checked against current files.

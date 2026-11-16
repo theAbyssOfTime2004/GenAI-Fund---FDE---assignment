@@ -2,7 +2,7 @@
 
 A local, single-operator FastAPI workspace for finding relevant people on X,
 reviewing public evidence, drafting outreach with AI, approving an exact revision,
-and tracking a consented Chat message and reply. SQLite persists the workflow.
+and tracking a Chat message sent on a recorded contact basis, plus the reply. SQLite persists the workflow.
 
 Live checks completed: discovery, a message from owned account A to owned account
 B, B receiving and replying, verified reply sync, and a second refresh returning
@@ -64,7 +64,7 @@ Connect X with the web server stopped (both use port 3000):
 .\.venv\Scripts\python.exe run.py
 ```
 
-Open `http://127.0.0.1:3000`. Startup creates/migrates SQLite to revision `0008`
+Open `http://127.0.0.1:3000`. Startup creates/migrates SQLite to revision `0009`
 without calling X or AI. Keep this prototype on loopback; it has no multi-user
 authentication or production deployment hardening.
 
@@ -86,15 +86,25 @@ authentication or production deployment hardening.
    Editing creates a revision requiring fresh approval. Unchanged text is not
    saved twice, including Windows/browser line-ending differences.
 5. Unlock Chat for A using A's passcode in Settings. Unlock is browser-bound and
-   lasts at most ten minutes. Record recipient consent separately, including its
-   evidence, date and scope. Shortlisting/approval/open inbox do not establish consent.
+   lasts at most ten minutes. Record a **contact basis** for the recipient:
+   - **Explicit consent**: the person agreed to this outreach (source, date, scope).
+   - **First outreach** (normal campaigns only): you reviewed the evidence and
+     approve one personalised introduction to someone not contacted before. Record
+     why this person and why now. It allows a single message and is never repeated;
+     the recipient can opt out. Respect X's rules and the recipient's message settings.
+   - **Opted out** / **Already contacted** block sending. A recorded opt-out
+     permanently disqualifies this sender/recipient pair from **First outreach**,
+     including after changing the status to Unknown. Contact requires newly
+     recorded explicit consent; previous send reservations still block repeats.
+   Shortlisting, draft approval, an open inbox or a follow are not a contact basis
+   by themselves.
 6. Confirm the recipient and approved revision in the send form. If no conversation
    exists, explicitly opt into initializing one. Unknown send outcomes block
    retries. Normal outreach permits one initial send per sender/recipient.
 7. Open the conversation and manually sync replies. No automatic follow-ups run.
 
 The message page shows a progress bar for these steps (Shortlist, Save draft,
-Approve, Unlock Chat, Record consent, Send, Track reply) with the next action and
+Approve, Unlock Chat, Contact basis, Send, Track reply) with the next action and
 a link to it. It only reflects stored state; it never enables an action. Track reply completes
 after a verified reply to the tracked send; an earlier controlled-test reply does
 not complete a new revision. Longer
@@ -148,7 +158,7 @@ While it is active, each covered action shows "Covered by your session approval"
 instead of a checkbox; the server still checks the approval on every request.
 Request bounds per action are unchanged. **Sending is never covered:** every send
 still needs the typed `SEND TO`/`TEST TO <recipient ID>` phrase plus one checkbox,
-and recipient consent and ownership attestations stay per recipient.
+and the recipient contact basis and ownership attestations stay per recipient.
 
 AI may make mistakes. Source selection is resolved and checked by code; model
 writing and review are additional aids, not proof of truth. The invitation naming
@@ -225,7 +235,7 @@ and includes input tokens, not just the maximum 6,000 output tokens per attempt.
 | Approval disappeared | Session approvals end after 60 minutes or an app restart; approve again |
 | New controlled test opens an older campaign | That recipient already has one; add a new revision there (restore it first if archived) |
 | Campaign actions return "archived" | Restore the campaign from its page or the home page's archived list |
-| Send form unavailable | Shortlist, saved approval, separate consent, current unlock and ledger status |
+| Send form unavailable | Shortlist, saved approval, recorded contact basis (consent or first outreach), current unlock and ledger status |
 | AI source selection unverifiable | Inspect sources/model output; retry or write manually; no saved draft is replaced |
 | API 401/402/429 | OAuth/scopes, credits/access or rate limits; do not reset ledgers |
 | Recipient has no usable Chat keys | That recipient cannot use this Chat path yet |
