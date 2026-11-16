@@ -22,7 +22,7 @@ from app.drafting import DraftConflict, decide_draft, save_draft
 from app.generation import generate_draft, save_suggestion
 from app.inbox import sync_conversation, tracking_status
 from app.llm import LLMClient, UNKNOWN_LABELS
-from app.models import Campaign, CampaignCandidate, Candidate, ChatEvent, ContactPermission, ControlledTestSend, Conversation, ConversationSetup, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt, SyncRun
+from app.models import utcnow, Campaign, CampaignCandidate, Candidate, ChatEvent, ContactPermission, ControlledTestSend, Conversation, ConversationSetup, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt, SyncRun
 from app.sending import SendBlocked, body_digest, record_permission, send_approved
 from app.x_client import XApiError, XClient
 
@@ -190,7 +190,10 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         with sessions() as db:
             campaigns = db.scalars(select(Campaign).order_by(Campaign.id.desc())).all()
             count = db.scalar(select(func.count()).select_from(Candidate))
-        return render(request, 'home.html', {'campaigns': campaigns, 'candidate_count': count,
+        active = [campaign for campaign in campaigns if not campaign.archived_at]
+        archived = sorted((campaign for campaign in campaigns if campaign.archived_at),
+                          key=lambda campaign: campaign.archived_at, reverse=True)
+        return render(request, 'home.html', {'campaigns': active, 'archived': archived, 'candidate_count': count,
             'token_saved': settings.token_path.is_file()})
 
     @app.post('/approvals')
@@ -370,9 +373,24 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
                              .order_by(DiscoveryRun.id.desc()).limit(10)).all()
         return render(request, 'campaign.html', {'campaign': campaign, 'rows': rows, 'runs': runs})
 
+    @app.post('/campaigns/{campaign_id}/archive')
+    async def archive_campaign(request: Request, campaign_id: int):
+        form = await checked_form(request)
+        restore = form.get('action') == 'restore'
+        with sessions.begin() as db:
+            campaign = db.get(Campaign, campaign_id)
+            if not campaign:
+                raise HTTPException(404, 'Campaign not found.')
+            if not restore and db.scalar(select(DiscoveryRun.id).where(DiscoveryRun.campaign_id == campaign_id,
+                                                                       DiscoveryRun.status == 'running')):
+                raise HTTPException(409, 'Discovery is still running for this campaign. Archive it after the run finishes.')
+            campaign.archived_at = None if restore else (campaign.archived_at or utcnow())
+        return RedirectResponse(f'/campaigns/{campaign_id}' if restore else '/?archived=' + str(campaign_id), status_code=303)
+
     @app.post('/campaigns/{campaign_id}/discover')
     async def discover(request: Request, campaign_id: int):
         form = await checked_form(request)
+        ensure_active(campaign_id)
         if not confirmed(request, form, 'confirm_paid', 'x_reads'):
             raise HTTPException(422, 'Confirm API usage before starting discovery.')
         # Synchronous work is delegated to a thread below; requests do not block
@@ -414,6 +432,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/review')
     async def review(request: Request, campaign_id: int, candidate_id: str):
         form = await checked_form(request)
+        ensure_active(campaign_id)
         state = str(form.get('state', ''))
         if state not in ('shortlisted', 'dismissed', 'unreviewed'):
             raise HTTPException(422, 'Invalid review decision.')
@@ -427,6 +446,13 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
                     Draft.candidate_id == candidate_id, Draft.status == 'approved')
                     .values(status='draft', decided_at=None))
         return RedirectResponse(f'/campaigns/{campaign_id}', status_code=303)
+
+    def ensure_active(campaign_id):
+        """Archived campaigns are read-only: no discovery, review, drafting, generation or sending."""
+        with sessions() as db:
+            campaign = db.get(Campaign, campaign_id)
+            if campaign and campaign.archived_at:
+                raise HTTPException(409, 'This campaign is archived. Restore it before making changes; its history is kept.')
 
     def draft_candidate(db, campaign_id, candidate_id):
         link = db.get(CampaignCandidate, (campaign_id, candidate_id))
@@ -498,6 +524,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/send')
     async def send_message(request: Request, campaign_id: int, candidate_id: str):
         form = await checked_form(request)
+        ensure_active(campaign_id)
         with sessions() as db:
             campaign = db.get(Campaign, campaign_id)
             is_test = bool(campaign and campaign.is_controlled_test)
@@ -522,6 +549,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/generate')
     async def generate_message(request: Request, campaign_id: int, candidate_id: str):
         form = await checked_form(request)
+        ensure_active(campaign_id)
         with sessions() as db:
             campaign = db.get(Campaign, campaign_id)
             if campaign and campaign.is_controlled_test:
@@ -544,6 +572,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/draft')
     async def draft_action(request: Request, campaign_id: int, candidate_id: str):
         form = await checked_form(request)
+        ensure_active(campaign_id)
         try:
             draft_id = int(str(form.get('draft_id', '0')))
             with sessions.begin() as db:

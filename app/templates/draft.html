@@ -4,6 +4,7 @@
 <a class="back" href="/campaigns/{{ campaign.id }}">← Back to campaign</a>
 <h1>Message for @{{ candidate.username }}</h1>
 <p class="lead">{{ campaign.name }} · {{ campaign.segment }}</p>
+{% if campaign.archived_at %}<div class="notice archived-notice" role="status"><p><strong>This campaign is archived.</strong> The message history below is read-only; restore the campaign to draft, approve or send.</p><a class="button secondary" href="/campaigns/{{ campaign.id }}">Go to campaign to restore</a></div>{% endif %}
 {% include "progress.html" %}
 {% if request.query_params.get('existing') %}<p class="notice" role="status"><strong>This recipient already has a controlled test.</strong> No new campaign was created{{ ' and no X lookup was made' if request.query_params.get('existing') == 'handle' else '' }}. To test again, save and approve a new revision below.</p>{% endif %}
 {% if not campaign.is_controlled_test and llm_configured %}{% with scopes=['ai_share'] %}{% include "approvals_bar.html" %}{% endwith %}{% endif %}

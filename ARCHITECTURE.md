@@ -4,7 +4,7 @@
 
 `run.py` starts `app.main.create_app()` on loopback port 3000. FastAPI serves
 Jinja2 forms, with blocking service work run outside the event loop. SQLAlchemy
-sessions persist SQLite state; Alembic upgrades through `0007` at startup.
+sessions persist SQLite state; Alembic upgrades through `0008` at startup.
 Startup recovers interrupted workflow attempts conservatively; it does not send
 messages or contact external providers. This is one operator's local workspace.
 
@@ -62,6 +62,11 @@ initial reservations or allow ordinary campaigns to resend. Unknown attempts,
 duplicate body/revision and reused remote message IDs remain blocked. Each owned
 recipient keeps one controlled-test campaign; creating another for the same handle
 or account ID reuses it, so repeat tests stay in one revision history.
+
+Archiving sets `Campaign.archived_at` (migration `0008`). Archived campaigns stay
+readable and keep every record; discovery, review, draft, generation and send routes
+refuse them with 409 until restored. Contact permission is sender/recipient scoped,
+so recording an opt-out is never blocked by archiving.
 
 Session approvals let the operator pre-approve two scopes, X API reads and AI
 evidence sharing, for 60 minutes in the signed session cookie. Each record carries

@@ -7,7 +7,13 @@ from app.main import create_app
 from tests import test_web
 
 
-class ApprovalTests(test_web.WebTests):
+class ApprovalTests(unittest.TestCase):
+    setUp = test_web.WebTests.setUp
+    tearDown = test_web.WebTests.tearDown
+    token = test_web.WebTests.token
+    campaign = test_web.WebTests.campaign
+    discover = test_web.WebTests.discover
+
     def approve(self, scope, path='/settings', action='/approvals', next_path='/settings'):
         return self.client.post(action, data={'csrf': self.token(path), 'scope': scope, 'next': next_path},
                                 follow_redirects=False)

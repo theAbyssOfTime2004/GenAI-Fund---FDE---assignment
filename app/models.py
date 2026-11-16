@@ -25,6 +25,8 @@ class Campaign(Base):
     is_controlled_test: Mapped[bool] = mapped_column(Boolean, default=False)
     test_recipient_id: Mapped[str | None] = mapped_column(String(30), nullable=True)
     test_attestation: Mapped[str] = mapped_column(Text, default='')
+    # Archived campaigns keep all history but are hidden from the dashboard and read-only until restored.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Candidate(Base):

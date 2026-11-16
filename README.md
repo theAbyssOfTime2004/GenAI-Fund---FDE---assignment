@@ -64,7 +64,7 @@ Connect X with the web server stopped (both use port 3000):
 .\.venv\Scripts\python.exe run.py
 ```
 
-Open `http://127.0.0.1:3000`. Startup creates/migrates SQLite to revision `0007`
+Open `http://127.0.0.1:3000`. Startup creates/migrates SQLite to revision `0008`
 without calling X or AI. Keep this prototype on loopback; it has no multi-user
 authentication or production deployment hardening.
 
@@ -97,6 +97,17 @@ The message page shows a progress bar for these steps (Shortlist, Save draft,
 Approve, Unlock Chat, Record consent, Send, Track reply) with the next action and
 a link to it. It only reflects stored state; it never enables an action. Longer
 policy explanations are folded under expandable **How … works** sections.
+
+## Archiving campaigns
+
+Use **Archive campaign** on a campaign page to remove it from the dashboard
+without deleting anything. Archived campaigns are listed under **Archived
+campaigns** on the home page and can be opened or restored there. While archived,
+a campaign is read-only: discovery, review decisions, drafting, AI generation and
+sending are refused until you **Restore** it. Drafts, consent records, send and
+sync history are kept, and sender/recipient send guards still apply across all
+campaigns. Recording a contact status (for example an opt-out) remains possible.
+A campaign cannot be archived while its discovery run is in progress.
 
 ## Session approvals
 
@@ -190,7 +201,8 @@ and includes input tokens, not just the maximum 6,000 output tokens per attempt.
 | Chat locked | Unlock A in Settings again; expiry/restart loses in-memory keys |
 | A confirmation checkbox is missing | A session approval covers it; revoke it in the Session approvals panel to see the checkbox again |
 | Approval disappeared | Session approvals end after 60 minutes or an app restart; approve again |
-| New controlled test opens an older campaign | That recipient already has one; add a new revision there |
+| New controlled test opens an older campaign | That recipient already has one; add a new revision there (restore it first if archived) |
+| Campaign actions return "archived" | Restore the campaign from its page or the home page's archived list |
 | Send form unavailable | Shortlist, saved approval, separate consent, current unlock and ledger status |
 | AI source selection unverifiable | Inspect sources/model output; retry or write manually; no saved draft is replaced |
 | API 401/402/429 | OAuth/scopes, credits/access or rate limits; do not reset ledgers |
