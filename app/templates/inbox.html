@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Inbox & replies{% endblock %}
+{% block content %}<h1>Inbox &amp; replies</h1><p class="lead">Track conversations with stored candidates. Sync is manual; opening this page makes no X requests.</p>
+{% if not chat.unlocked %}<section class="panel"><p>Chat is locked. <a href="/settings">Unlock in Settings</a> to view private conversation history for your account.</p></section>
+{% else %}<p class="notice">Sender account: {{ chat.sender_id }}. Incoming messages are never sent to AI. This list shows up to 100 stored candidates, not your full X inbox.</p>
+<section class="panel">{% for row in rows %}<article class="candidate"><div class="row"><h3><a href="/inbox/{{ row.candidate.id }}">@{{ row.candidate.username }}</a></h3><span class="tag">{{ row.tracking.status }}</span></div><p>Sync: {{ row.conversation.sync_status if row.conversation else 'never' }} · Contact permission: {{ row.permission.status if row.permission else 'unknown' }}</p><a href="/inbox/{{ row.candidate.id }}">Open conversation</a></article>{% else %}<p>No candidates stored yet. Discover people in a campaign first.</p>{% endfor %}</section>{% endif %}
+{% endblock %}

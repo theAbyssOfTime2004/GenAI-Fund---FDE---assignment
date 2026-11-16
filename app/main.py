@@ -17,8 +17,9 @@ from app.database import make_engine, migrate, session_factory
 from app.discovery import normalize_source, save_results
 from app.drafting import DraftConflict, decide_draft, save_draft
 from app.generation import generate_draft, save_suggestion
+from app.inbox import sync_conversation, tracking_status
 from app.llm import LLMClient, UNKNOWN_LABELS
-from app.models import Campaign, CampaignCandidate, Candidate, ContactPermission, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt
+from app.models import Campaign, CampaignCandidate, Candidate, ChatEvent, ContactPermission, Conversation, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt, SyncRun
 from app.sending import SendBlocked, body_digest, record_permission, send_approved
 from app.x_client import XApiError, XClient
 
@@ -33,6 +34,9 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     async def lifespan(app):
         migrate(engine)
         with sessions.begin() as db:
+            db.execute(update(SyncRun).where(SyncRun.status == 'running').values(
+                status='interrupted', summary='App stopped during sync. Saved pages and cursor were kept; no automatic retry was made.'))
+            db.execute(update(Conversation).where(Conversation.sync_status == 'running').values(sync_status='interrupted'))
             db.execute(update(GenerationRun).where(GenerationRun.status == 'running').values(
                 status='interrupted', summary='App stopped during AI generation. Usage may have been billed; no automatic retry was made.'))
             db.execute(update(DiscoveryRun).where(DiscoveryRun.status == 'running').values(
@@ -133,6 +137,58 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     @app.get('/campaigns/new')
     def new_campaign(request: Request):
         return render(request, 'campaign_form.html', {'values': {}, 'error': None})
+
+    @app.get('/inbox')
+    def inbox_overview(request: Request):
+        chat = chat_manager.status(chat_owner(request))
+        rows = []
+        if chat['unlocked']:
+            with sessions() as db:
+                candidates = db.scalars(select(Candidate).order_by(Candidate.updated_at.desc()).limit(100)).all()
+                for candidate in candidates:
+                    if candidate.id != chat['sender_id']:
+                        rows.append({'candidate': candidate,
+                            'conversation': db.get(Conversation, (chat['sender_id'], candidate.id)),
+                            'tracking': tracking_status(db, chat['sender_id'], candidate.id),
+                            'permission': db.get(ContactPermission, (chat['sender_id'], candidate.id))})
+        return render(request, 'inbox.html', {'chat': chat, 'rows': rows})
+
+    @app.get('/inbox/{recipient_id}')
+    def conversation_detail(request: Request, recipient_id: str):
+        chat = chat_manager.status(chat_owner(request))
+        with sessions() as db:
+            candidate = db.get(Candidate, recipient_id)
+            if not candidate:
+                raise HTTPException(404, 'Candidate not found.')
+            conversation, events, runs, tracking, permission = None, [], [], None, None
+            if chat['unlocked']:
+                sender = chat['sender_id']
+                conversation = db.get(Conversation, (sender, recipient_id))
+                events = db.scalars(select(ChatEvent).where(ChatEvent.sender_id == sender,
+                    ChatEvent.recipient_id == recipient_id).order_by(ChatEvent.occurred_at.desc(), ChatEvent.observed_at.desc()).limit(100)).all()
+                runs = db.scalars(select(SyncRun).where(SyncRun.sender_id == sender,
+                    SyncRun.recipient_id == recipient_id).order_by(SyncRun.id.desc()).limit(10)).all()
+                tracking = tracking_status(db, sender, recipient_id)
+                permission = db.get(ContactPermission, (sender, recipient_id))
+            links = db.scalars(select(CampaignCandidate).where(CampaignCandidate.candidate_id == recipient_id)).all()
+        return render(request, 'conversation.html', {'chat': chat, 'candidate': candidate,
+            'conversation': conversation, 'events': events, 'runs': runs, 'tracking': tracking,
+            'permission': permission, 'campaign_links': links})
+
+    @app.post('/inbox/{recipient_id}/sync')
+    async def conversation_sync(request: Request, recipient_id: str):
+        form = await checked_form(request)
+        if form.get('confirm_sync') != 'yes':
+            raise HTTPException(422, 'Confirm bounded X reads and local storage of verified private messages before syncing.')
+        try:
+            from starlette.concurrency import run_in_threadpool
+            await run_in_threadpool(sync_conversation, sessions, chat_manager, chat_owner(request), recipient_id,
+                                    str(form.get('sender_id', '')), str(form.get('mode', '')))
+        except ChatError as exc:
+            raise HTTPException(409, str(exc)) from None
+        except Exception:
+            raise HTTPException(503, 'Sync could not finish. Inspect sync history before trying again; committed pages were kept.') from None
+        return RedirectResponse(f'/inbox/{recipient_id}', status_code=303)
 
     @app.post('/campaigns')
     async def create_campaign(request: Request):

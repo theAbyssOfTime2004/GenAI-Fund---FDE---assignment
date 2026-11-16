@@ -1,4 +1,4 @@
-<section class="panel"><h2>Recipient permission &amp; send</h2>
+<section class="panel"><h2>Recipient permission &amp; send</h2><p><a href="/inbox/{{ candidate.id }}">Open conversation &amp; sync replies</a></p>
 {% if proposal %}<p class="notice">The AI suggestion above is unsaved and cannot be sent. Any send preview here refers only to the currently saved, approved revision.</p>{% endif %}
 {% if not chat.unlocked %}<p class="notice">Chat is locked. <a href="/settings">Unlock in Settings</a> to verify the sender account, record recipient permission and send an approved message.</p>
 {% else %}<p>Sender account ID: <strong>{{ chat.sender_id }}</strong><br>Recipient: <strong>@{{ candidate.username }} · {{ candidate.id }}</strong></p>

@@ -1,7 +1,7 @@
 """Persistent campaigns, evidence, drafts and outreach decisions."""
 from datetime import datetime, timezone
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -147,6 +147,51 @@ class SendAttempt(Base):
     message_id: Mapped[str] = mapped_column(String(100))
     permission_snapshot: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(20), default='unknown')
+    summary: Mapped[str] = mapped_column(Text, default='')
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Conversation(Base):
+    __tablename__ = 'conversations'
+    sender_id: Mapped[str] = mapped_column(String(30), primary_key=True)
+    recipient_id: Mapped[str] = mapped_column(ForeignKey('candidates.id'), primary_key=True)
+    next_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    seen_tokens: Mapped[str] = mapped_column(Text, default='[]')
+    sync_status: Mapped[str] = mapped_column(String(30), default='never')
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ChatEvent(Base):
+    __tablename__ = 'chat_events'
+    __table_args__ = (ForeignKeyConstraint(['sender_id', 'recipient_id'],
+                         ['conversations.sender_id', 'conversations.recipient_id']),)
+    sender_id: Mapped[str] = mapped_column(String(30), primary_key=True)
+    recipient_id: Mapped[str] = mapped_column(String(30), primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(60))
+    author_id: Mapped[str] = mapped_column(String(30), default='')
+    message_id: Mapped[str] = mapped_column(String(100), default='')
+    verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    body: Mapped[str] = mapped_column(Text, default='')
+    occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SyncRun(Base):
+    __tablename__ = 'sync_runs'
+    __table_args__ = (
+        ForeignKeyConstraint(['sender_id', 'recipient_id'],
+                             ['conversations.sender_id', 'conversations.recipient_id']),
+        Index('uq_running_sync', 'sender_id', 'recipient_id', unique=True,
+              sqlite_where=text("status = 'running'")),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    sender_id: Mapped[str] = mapped_column(String(30))
+    recipient_id: Mapped[str] = mapped_column(String(30))
+    mode: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(30))
+    pages_read: Mapped[int] = mapped_column(Integer, default=0)
+    events_added: Mapped[int] = mapped_column(Integer, default=0)
     summary: Mapped[str] = mapped_column(Text, default='')
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

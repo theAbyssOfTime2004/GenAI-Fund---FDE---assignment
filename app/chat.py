@@ -1,5 +1,6 @@
 """Existing Chat key recovery; private keys live only in a short local session."""
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import importlib
 import json
 import sys
@@ -114,6 +115,102 @@ class XChatBackend:
 
     def transmit(self, recipient_id, payload):
         return self.x.send_chat(self.sender_id, recipient_id, payload)
+
+    def begin_sync(self, recipient_id):
+        if not numeric_id(recipient_id) or recipient_id == self.sender_id:
+            raise ChatError('Choose another numeric X account as the conversation participant.')
+        identity = self.x.get('users/me', {}, {'users.read', 'dm.read'})
+        if identity.get('data', {}).get('id') != self.sender_id:
+            raise ChatError('Connected X account changed. Lock Chat and unlock the correct account.')
+        peers = self.x.get(f'users/{recipient_id}/public_keys', {'public_key.fields':
+            'public_key_version,public_key,signing_public_key,identity_public_key_signature'},
+            {'users.read', 'dm.read'}).get('data', [])
+        try:
+            signing = []
+            for user_id, keys in ((self.sender_id, self.own_keys), (recipient_id, peers)):
+                for key in keys:
+                    signing.append({'user_id': user_id, 'public_key_version': str(key['public_key_version']),
+                        'public_key': key['signing_public_key'], 'identity_public_key': key['public_key'],
+                        'identity_public_key_signature': key['identity_public_key_signature']})
+            self.chat.set_signing_keys(signing)
+        except Exception:
+            raise ChatError('Could not load signing keys for this conversation. Sync stopped.') from None
+
+    def read_page(self, recipient_id, token=None):
+        params = {'max_results': 10, 'chat_message_event.fields': 'sender_id,created_at,conversation_key_version'}
+        if token is not None:
+            params['pagination_token'] = token
+        response = self.x.get(f'chat/conversations/{recipient_id}/events', params, {'users.read', 'dm.read'})
+        return decode_page(self.chat, self.sdk, response, self.sender_id, recipient_id)
+
+
+def event_time(event, wire):
+    try:
+        milliseconds = event.get('created_at_msec')
+        if isinstance(milliseconds, (int, float)) and not isinstance(milliseconds, bool):
+            return datetime.fromtimestamp(milliseconds / 1000, timezone.utc)
+        value = wire.get('created_at')
+        if isinstance(value, str):
+            parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+            return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def decode_page(chat, sdk, response, sender_id, recipient_id):
+    """Bind decrypted data to its original wire event, never to array position."""
+    expected = '-'.join(sorted([sender_id, recipient_id], key=int))
+    wires = response.get('data', [])
+    meta = response.get('meta', {})
+    if not isinstance(wires, list) or len(wires) > 10 or not isinstance(meta, dict):
+        raise ChatError('X returned an invalid conversation page. Cursor was not advanced.')
+    for wire in wires:
+        if (not isinstance(wire, dict) or not isinstance(wire.get('id'), str) or not wire['id']
+                or len(wire['id']) > 100
+                or wire.get('conversation_id', expected).replace(':', '-') != expected
+                or wire.get('sender_id') not in (None, sender_id, recipient_id)):
+            raise ChatError('Conversation metadata does not match the requested participants. Cursor was not advanced.')
+    raw = [wire['encoded_event'] for wire in wires if wire.get('encoded_event')]
+    raw += meta.get('conversation_key_events', [])
+    try:
+        result = chat.decrypt_events(sdk.DecryptEventsParams(list(dict.fromkeys(raw))))
+        decoded = {item['original_b64']: item['event'] for item in result.get('events', [])
+                   if item.get('original_b64') and isinstance(item.get('event'), dict)}
+    except Exception:
+        raise ChatError('Could not decode this Chat page. Cursor was not advanced; no automatic retry was made.') from None
+    records, failures = [], len(result.get('errors', {}))
+    for wire in wires:
+        event = decoded.get(wire.get('encoded_event'), {})
+        # Some SDK outputs omit original_b64. Only a unique matching server
+        # sequence ID may bind it; never guess using the returned event order.
+        if not event:
+            matches = [item['event'] for item in result.get('events', []) if isinstance(item.get('event'), dict)
+                       and item['event'].get('sequence_id') == wire['id']]
+            event = matches[0] if len(matches) == 1 else {}
+        author = event.get('sender_id', '')
+        conversation = event.get('conversation_id', '')
+        verified = (event.get('verified') is True and isinstance(conversation, str)
+                    and conversation.replace(':', '-') == expected and author in (sender_id, recipient_id)
+                    and wire.get('sender_id', author) == author)
+        content = event.get('content', {})
+        kind = event.get('type', 'Unavailable')
+        # Reactions, edits, receipts and system events are not text replies.
+        is_text = kind == 'Message' and isinstance(content, dict) and content.get('content_type') == 'Text'
+        text = content.get('text', '') if is_text and verified else ''
+        if not isinstance(text, str) or len(text) > 10000:
+            text, verified = '', False
+        if not event or (kind == 'Message' and not verified):
+            failures += 1
+        event_type = 'Message' if is_text else (f'Message:{content.get("content_type", "Unknown")}'
+            if kind == 'Message' and isinstance(content, dict) else kind)
+        records.append({'id': wire['id'], 'event_type': str(event_type)[:60],
+            'author_id': author if verified else '', 'message_id': str(event.get('id') or '')[:100] if verified else '',
+            'verified': verified, 'body': text if verified else '', 'occurred_at': event_time(event, wire) if verified else None})
+    next_token = meta.get('next_token')
+    if next_token is not None and (not isinstance(next_token, str) or not 1 <= len(next_token) <= 4096):
+        raise ChatError('X returned an invalid pagination cursor. Cursor was not advanced.')
+    return {'events': records, 'next_token': next_token, 'failures': failures}
 
 
 class ChatSessions:
