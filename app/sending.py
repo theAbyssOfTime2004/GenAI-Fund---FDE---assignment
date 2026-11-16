@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 
 import send_ledger
 from app.chat import ChatError, numeric_id
-from app.models import CampaignCandidate, ContactPermission, Draft, PermissionEvent, SendAttempt, utcnow
+from app.models import CampaignCandidate, ContactPermission, ConversationSetup, Draft, PermissionEvent, SendAttempt, utcnow
 from app.x_client import XApiError
 
 
@@ -37,7 +37,7 @@ def record_permission(sessions, sender_id, recipient_id, status, evidence):
         db.add(PermissionEvent(sender_id=sender_id, recipient_id=recipient_id, status=status, evidence=evidence))
 
 
-def check_send(db, sender_id, campaign_id, recipient_id, draft_id, expected_digest):
+def check_send(db, sender_id, campaign_id, recipient_id, draft_id, expected_digest, reserved_attempt_id=None):
     if not numeric_id(sender_id) or not numeric_id(recipient_id) or sender_id == recipient_id:
         raise SendBlocked('Choose another numeric X account as recipient.')
     link = db.get(CampaignCandidate, (campaign_id, recipient_id))
@@ -51,12 +51,37 @@ def check_send(db, sender_id, campaign_id, recipient_id, draft_id, expected_dige
         raise SendBlocked('Send blocked: record explicit recipient consent (or your own test-account ownership) first. Opt-out and already-contacted states block sending.')
     previous = db.scalar(select(SendAttempt).where(SendAttempt.sender_id == sender_id,
                                                   SendAttempt.recipient_id == recipient_id))
-    if previous:
+    if previous and previous.id != reserved_attempt_id:
         raise SendBlocked('A send attempt already exists for this account and recipient. Inspect its status and X; no retry is available.')
     return draft, permission
 
 
-def send_approved(sessions, settings, chat_sessions, owner, campaign_id, recipient_id, draft_id, expected_digest, expected_sender_id):
+def validate_setup(setup, sender_id, recipient_id):
+    expected = '-'.join(sorted([sender_id, recipient_id], key=int))
+    if not isinstance(setup, dict) or set(setup) != {'payload', 'conversation_id'} or setup['conversation_id'] != expected:
+        raise ChatError('Invalid new-conversation preparation. No keys were registered.')
+    payload = setup['payload']
+    if not isinstance(payload, dict) or set(payload) != {'conversation_key_version', 'conversation_participant_keys', 'action_signatures'}:
+        raise ChatError('Unexpected key registration fields. Raw key storage is not permitted.')
+    def strings(item, fields):
+        return isinstance(item, dict) and set(item) == set(fields) and all(isinstance(item[key], str) and item[key] for key in fields)
+    if not isinstance(payload['conversation_key_version'], str) or not payload['conversation_key_version']:
+        raise ChatError('Invalid conversation key version.')
+    keys, sigs = payload['conversation_participant_keys'], payload['action_signatures']
+    if (not isinstance(keys, list) or len(keys) != 2
+            or any(not strings(key, ('user_id', 'encrypted_conversation_key', 'public_key_version')) for key in keys)
+            or {key['user_id'] for key in keys} != {sender_id, recipient_id}
+            or not isinstance(sigs, list) or not 1 <= len(sigs) <= 4):
+        raise ChatError('Key registration must wrap the conversation key for exactly these two participants.')
+    for sig in sigs:
+        if (not isinstance(sig, dict) or set(sig) != {'message_id', 'encoded_message_event_detail', 'message_event_signature'}
+                or any(not isinstance(sig[key], str) or not sig[key] for key in ('message_id', 'encoded_message_event_detail'))
+                or not strings(sig['message_event_signature'], ('signature', 'public_key_version', 'signature_version'))):
+            raise ChatError('Invalid conversation key-change signature.')
+    return setup
+
+
+def send_approved(sessions, settings, chat_sessions, owner, campaign_id, recipient_id, draft_id, expected_digest, expected_sender_id, allow_new=False):
     with chat_sessions.lease(owner) as backend:
         sender_id = backend.sender_id
         if sender_id != expected_sender_id:
@@ -70,12 +95,20 @@ def send_approved(sessions, settings, chat_sessions, owner, campaign_id, recipie
         try:
             if send_ledger.existing(ledger, sender_id, recipient_id):
                 raise SendBlocked('The shared CLI/web ledger already records this recipient. Send blocked; inspect X manually.')
-            payload = backend.prepare(recipient_id, body)  # Reads + crypto only, no send.
+            prepared = backend.prepare(recipient_id, body, allow_new=True) if allow_new else backend.prepare(recipient_id, body)
+            # prepare() performs reads and local crypto only, never API writes.
             if not chat_sessions.status(owner)['unlocked']:
                 raise ChatError('Chat session expired during preparation. No message was sent.')
             required = ('message_id', 'encoded_message_create_event', 'encoded_message_event_signature', 'xdk_version')
-            if not isinstance(payload, dict) or any(not isinstance(payload.get(key), str) or not payload[key] for key in required):
+            if not isinstance(prepared, dict) or any(not isinstance(prepared.get(key), str) or not prepared[key] for key in required):
                 raise ChatError('Encrypted payload is incomplete. No message was sent.')
+            payload = {key: prepared[key] for key in required}
+            setup = prepared.get('conversation_setup')
+            if setup is not None:
+                if not allow_new:
+                    raise ChatError('New conversation initialization was not authorized.')
+                validate_setup(setup, sender_id, recipient_id)
+            setup_id = None
             try:
                 with sessions.begin() as db:
                     # Serialize final approval/permission check and reservation,
@@ -90,6 +123,14 @@ def send_approved(sessions, settings, chat_sessions, owner, campaign_id, recipie
                     db.add(attempt)
                     db.flush()
                     attempt_id = attempt.id
+                    if setup:
+                        setup_record = ConversationSetup(sender_id=sender_id, recipient_id=recipient_id,
+                            attempt_id=attempt_id, status='prepared', payload=json.dumps(setup['payload']),
+                            conversation_id=setup['conversation_id'],
+                            summary='Wrapped keys and the signed key change were prepared. No registration result yet.')
+                        db.add(setup_record)
+                        db.flush()
+                        setup_id = setup_record.id
             except IntegrityError:
                 raise SendBlocked('Another send attempt already reserved this account and recipient.') from None
             try:
@@ -99,9 +140,50 @@ def send_approved(sessions, settings, chat_sessions, owner, campaign_id, recipie
                     attempt = db.get(SendAttempt, attempt_id)
                     attempt.status = 'blocked'
                     attempt.summary = 'The shared CLI/web ledger was already reserved. This web attempt did not send.'
+                    if setup_id:
+                        db.get(ConversationSetup, setup_id).status = 'blocked'
                 raise SendBlocked('Another CLI or web attempt already reserved this recipient. No message sent by this request.') from None
+            if setup_id:
+                with sessions.begin() as db:
+                    db.get(ConversationSetup, setup_id).status = 'unknown'
+                    db.get(SendAttempt, attempt_id).summary = 'Conversation key registration is in progress. No DM result yet.'
+                try:
+                    response = backend.register_conversation(recipient_id, setup['payload'])
+                    data = response.get('data', {}) if isinstance(response, dict) else {}
+                    conversation_id = data.get('conversation_id')
+                    sequence_id = data.get('sequence_id')
+                    if (response.get('errors') or not isinstance(conversation_id, str)
+                            or conversation_id.replace(':', '-') != setup['conversation_id']
+                            or not isinstance(sequence_id, str) or not sequence_id or len(sequence_id) > 100):
+                        raise ChatError('X did not confirm the expected conversation and key-change event.')
+                    conversation_id = conversation_id.replace(':', '-')
+                except Exception as exc:
+                    with sessions.begin() as db:
+                        detail = str(exc) if isinstance(exc, (XApiError, ChatError)) else 'X error, timeout or ambiguous registration response.'
+                        db.get(ConversationSetup, setup_id).summary = detail + ' Registration outcome needs inspection; no automatic retry.'
+                        db.get(SendAttempt, attempt_id).summary = 'Conversation key registration outcome is unknown. No DM was sent by this request. Inspect X; retries are blocked. ' + detail
+                    return attempt_id
+                with sessions.begin() as db:
+                    setup_record = db.get(ConversationSetup, setup_id)
+                    setup_record.status = 'accepted'
+                    setup_record.conversation_id = conversation_id
+                    setup_record.sequence_id = sequence_id
+                    setup_record.summary = 'X accepted the signed conversation key change. Raw conversation keys were not stored.'
+                    db.get(SendAttempt, attempt_id).summary = 'Conversation keys were accepted. The approved DM has not yet been confirmed sent.'
+                try:
+                    if not chat_sessions.status(owner)['unlocked']:
+                        raise ChatError('Chat session expired after key registration.')
+                    with sessions.begin() as db:
+                        db.connection().exec_driver_sql('BEGIN IMMEDIATE')
+                        check_send(db, sender_id, campaign_id, recipient_id, draft_id, expected_digest, attempt_id)
+                except (ChatError, SendBlocked) as exc:
+                    with sessions.begin() as db:
+                        attempt = db.get(SendAttempt, attempt_id)
+                        attempt.status = 'blocked'
+                        attempt.summary = 'Conversation keys were accepted, but no DM was sent: ' + str(exc)
+                    return attempt_id
             try:
-                response = backend.transmit(recipient_id, payload)  # Exactly one POST.
+                response = (backend.transmit_new(conversation_id, payload) if setup_id else backend.transmit(recipient_id, payload))
                 if (not isinstance(response, dict) or response.get('errors')
                         or not response.get('data', {}).get('encoded_message_event')):
                     raise ChatError('X did not confirm acceptance.')

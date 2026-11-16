@@ -19,7 +19,7 @@ from app.drafting import DraftConflict, decide_draft, save_draft
 from app.generation import generate_draft, save_suggestion
 from app.inbox import sync_conversation, tracking_status
 from app.llm import LLMClient, UNKNOWN_LABELS
-from app.models import Campaign, CampaignCandidate, Candidate, ChatEvent, ContactPermission, Conversation, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt, SyncRun
+from app.models import Campaign, CampaignCandidate, Candidate, ChatEvent, ContactPermission, Conversation, ConversationSetup, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt, SyncRun
 from app.sending import SendBlocked, body_digest, record_permission, send_approved
 from app.x_client import XApiError, XClient
 
@@ -311,6 +311,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             permission = db.get(ContactPermission, (chat_status['sender_id'], candidate_id)) if chat_status['unlocked'] else None
             attempts = db.scalars(select(SendAttempt).where(SendAttempt.recipient_id == candidate_id)
                                  .order_by(SendAttempt.id.desc())).all()
+            setups = db.scalars(select(ConversationSetup).where(ConversationSetup.recipient_id == candidate_id)
+                               .order_by(ConversationSetup.id.desc())).all()
             permission_history = db.scalars(select(PermissionEvent).where(PermissionEvent.recipient_id == candidate_id)
                                            .order_by(PermissionEvent.id.desc()).limit(10)).all()
         return render(request, 'draft.html', {'campaign': campaign, 'candidate': candidate,
@@ -318,6 +320,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             'generations': generations, 'llm_configured': settings.llm_configured, 'llm_model': settings.llm_model,
             'proposal': proposal, 'proposal_sources': proposal_sources,
             'chat': chat_status, 'permission': permission, 'attempts': attempts, 'permission_history': permission_history,
+            'conversation_setups': setups,
             'body_digest': body_digest(current.body) if current else ''})
 
     @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/permission')
@@ -348,7 +351,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             draft_id = int(str(form.get('draft_id', '0')))
             from starlette.concurrency import run_in_threadpool
             await run_in_threadpool(send_approved, sessions, settings, chat_manager, chat_owner(request),
-                campaign_id, candidate_id, draft_id, str(form.get('body_digest', '')), str(form.get('sender_id', '')))
+                campaign_id, candidate_id, draft_id, str(form.get('body_digest', '')), str(form.get('sender_id', '')),
+                form.get('allow_new') == 'yes')
         except (ChatError, SendBlocked) as exc:
             raise HTTPException(409, str(exc)) from None
         except ValueError:

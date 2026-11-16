@@ -12,6 +12,9 @@ TOKEN_LOCK = threading.Lock()
 
 class XApiError(Exception):
     """Safe message for the operator; never exposes raw API response bodies."""
+    def __init__(self, message, status_code=None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class XClient:
@@ -26,9 +29,10 @@ class XClient:
                 401: 'X authorization expired or was revoked. Reconnect with the CLI.',
                 402: 'X credits are unavailable. Check your Developer Console balance.',
                 403: 'X denied this request. Check scopes, endpoint access and account restrictions.',
+                404: 'X resource was not found or is not accessible to this account.',
                 429: 'X rate limit reached. Wait for the reset before trying again.',
             }
-            raise XApiError(hints.get(response.status_code, 'X is unavailable. No automatic retry was made.'))
+            raise XApiError(hints.get(response.status_code, 'X is unavailable. No automatic retry was made.'), response.status_code)
         try:
             data = response.json()
         except ValueError:
@@ -78,18 +82,32 @@ class XClient:
             raise XApiError('Could not reach X. No automatic retry was made; some reads may have been billed.') from None
 
     def send_chat(self, sender_id, recipient_id, payload):
+        return self._chat_write(sender_id, recipient_id, payload, 'messages')
+
+    def add_conversation_keys(self, sender_id, recipient_id, payload):
+        return self._chat_write(sender_id, recipient_id, payload, 'keys')
+
+    def _chat_write(self, sender_id, recipient_id, payload, operation):
         """Verify identity using the same access token as the one outbound POST."""
         try:
             with httpx.Client(timeout=25, transport=self.transport, follow_redirects=False) as client:
-                token = self._token(client, {'users.read', 'dm.write'})
+                required = {'users.read', 'dm.write'} | ({'dm.read'} if operation == 'keys' else set())
+                token = self._token(client, required)
                 headers = {'Authorization': 'Bearer ' + token}
                 identity = self._decode(client.get('https://api.x.com/2/users/me', headers=headers))
                 if identity.get('data', {}).get('id') != sender_id:
                     raise XApiError('Connected X account changed. Lock Chat and unlock the correct account.')
-                return self._decode(client.post(f'https://api.x.com/2/chat/conversations/{recipient_id}/messages',
+                if operation == 'keys':
+                    # Recheck immediately before the side effect, with the same
+                    # token. Never deliberately rotate an accessible conversation.
+                    existing = client.get(f'https://api.x.com/2/chat/conversations/{recipient_id}', headers=headers)
+                    if existing.status_code != 404:
+                        self._decode(existing)
+                        raise XApiError('A conversation now exists. Key initialization was stopped; sync its existing keys instead.')
+                return self._decode(client.post(f'https://api.x.com/2/chat/conversations/{recipient_id}/{operation}',
                                                 headers=headers, json=payload))
         except httpx.RequestError:
-            raise XApiError('Chat send timed out or connection failed. Result is unknown; inspect X before any further action.') from None
+            raise XApiError('Chat write timed out or connection failed. Result is unknown; inspect X before any further action.') from None
 
     def discover(self, source_type, source_value):
         if source_type == 'topic':

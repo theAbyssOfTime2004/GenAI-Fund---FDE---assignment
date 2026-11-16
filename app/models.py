@@ -195,3 +195,21 @@ class SyncRun(Base):
     summary: Mapped[str] = mapped_column(Text, default='')
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
+
+class ConversationSetup(Base):
+    __tablename__ = 'conversation_setups'
+    __table_args__ = (
+        UniqueConstraint('sender_id', 'recipient_id', name='uq_conversation_setup'),
+        CheckConstraint("status IN ('prepared', 'unknown', 'accepted', 'blocked')", name='setup_status'),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    sender_id: Mapped[str] = mapped_column(String(30))
+    recipient_id: Mapped[str] = mapped_column(ForeignKey('candidates.id'))
+    attempt_id: Mapped[int] = mapped_column(ForeignKey('send_attempts.id'), unique=True)
+    status: Mapped[str] = mapped_column(String(20))
+    payload: Mapped[str] = mapped_column(Text)  # Wrapped keys and signatures only.
+    conversation_id: Mapped[str] = mapped_column(String(100))
+    sequence_id: Mapped[str] = mapped_column(String(100), default='')
+    summary: Mapped[str] = mapped_column(Text, default='')
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+

@@ -33,12 +33,13 @@ def load_sdk(settings):
 
 
 class XChatBackend:
-    def __init__(self, x_client, sdk, chat, sender_id, own_keys):
+    def __init__(self, x_client, sdk, chat, sender_id, own_keys, identity_version=None):
         self.x = x_client
         self.sdk = sdk
         self.chat = chat
         self.sender_id = sender_id
         self.own_keys = own_keys
+        self.identity_version = identity_version
 
     @classmethod
     def recover(cls, settings, x_client, pin):
@@ -64,7 +65,7 @@ class XChatBackend:
             chat.set_identity(sdk.SetIdentityParams(sender_id, str(record['public_key_version'])))
             chat.set_reject_unverified(True)
             chat.set_cache_keys(True)
-            return cls(x_client, sdk, chat, sender_id, keys)
+            return cls(x_client, sdk, chat, sender_id, keys, str(record['public_key_version']))
         except Exception:
             if chat is not None:
                 chat.lock()
@@ -73,39 +74,56 @@ class XChatBackend:
     def close(self):
         self.chat.lock()
 
-    def prepare(self, recipient_id, body):
+    def prepare(self, recipient_id, body, allow_new=False):
         if not numeric_id(recipient_id) or recipient_id == self.sender_id:
             raise ChatError('Recipient must be another numeric X user ID.')
-        peer_keys = self.x.get(f'users/{recipient_id}/public_keys', {'public_key.fields':
-            'public_key_version,public_key,signing_public_key,identity_public_key_signature'},
-            {'users.read', 'dm.read'}).get('data', [])
-        signing_keys = []
         try:
+            peer_keys = self.x.get(f'users/{recipient_id}/public_keys', {'public_key.fields':
+                'public_key_version,public_key,signing_public_key,identity_public_key_signature'},
+                {'users.read', 'dm.read'}).get('data', [])
+            if not peer_keys:
+                raise ChatError('Recipient has no available Chat public keys. No conversation was created.')
+            signing_keys = []
             for user_id, keys in ((self.sender_id, self.own_keys), (recipient_id, peer_keys)):
                 for key in keys:
                     signing_keys.append({'user_id': user_id, 'public_key_version': str(key['public_key_version']),
                         'public_key': key['signing_public_key'], 'identity_public_key': key['public_key'],
                         'identity_public_key_signature': key['identity_public_key_signature']})
             self.chat.set_signing_keys(signing_keys)
-            response = self.x.get(f'chat/conversations/{recipient_id}/events', {'max_results': 10,
-                'chat_message_event.fields': 'sender_id,created_at,conversation_key_version'},
-                {'users.read', 'dm.read'})
+            try:
+                response = self.x.get(f'chat/conversations/{recipient_id}/events', {'max_results': 10,
+                    'chat_message_event.fields': 'sender_id,created_at,conversation_key_version'},
+                    {'users.read', 'dm.read'})
+            except XApiError as exc:
+                if exc.status_code != 404:
+                    raise
+                response = {'data': [], 'meta': {}}
             expected = '-'.join(sorted([self.sender_id, recipient_id], key=int))
             events = response.get('data', [])
             for event in events:
                 if (event.get('conversation_id', expected).replace(':', '-') != expected
                         or event.get('sender_id') not in (None, self.sender_id, recipient_id)):
                     raise ChatError('Conversation participants do not match. Send blocked.')
-            raw = [event['encoded_event'] for event in events if event.get('encoded_event')]
-            raw += response.get('meta', {}).get('conversation_key_events', [])
-            result = self.chat.decrypt_events(self.sdk.DecryptEventsParams(list(dict.fromkeys(raw))))
-            if result.get('errors') or not result.get('conversation_keys', {}).get('latest_version'):
-                raise ChatError('No verified conversation key was found in the bounded history, or decoding failed. Send blocked; new conversations are not provisioned by this build.')
-            payload = self.chat.encrypt_message(self.sdk.EncryptMessageParams(expected, body))
-            return {'message_id': payload.message_id,
-                    'encoded_message_create_event': payload.encoded_message_create_event,
-                    'encoded_message_event_signature': payload.encoded_message_event_signature,
-                    'xdk_version': payload.xdk_version}
+            key_events = response.get('meta', {}).get('conversation_key_events', [])
+            if events or key_events:
+                raw = [event['encoded_event'] for event in events if event.get('encoded_event')] + key_events
+                result = self.chat.decrypt_events(self.sdk.DecryptEventsParams(list(dict.fromkeys(raw))))
+                if result.get('errors') or not result.get('conversation_keys', {}).get('latest_version'):
+                    raise ChatError('Existing history has missing or unverified keys. Send blocked; existing keys will not be rotated.')
+                payload = self.chat.encrypt_message(self.sdk.EncryptMessageParams(expected, body))
+                return self.message_payload(payload)
+            if not allow_new:
+                raise ChatError('No existing conversation key was found. Enable new-conversation initialization in the send confirmation to proceed.')
+            if response.get('meta', {}).get('next_token'):
+                raise ChatError('More existing history remains. Sync it first; no key initialization was attempted.')
+            try:
+                self.x.get(f'chat/conversations/{recipient_id}', {}, {'users.read', 'dm.read'})
+            except XApiError as exc:
+                if exc.status_code != 404:
+                    raise
+            else:
+                raise ChatError('A conversation already exists but its key is unavailable. Sync existing history; keys will not be rotated.')
+            return self.prepare_new(recipient_id, body, peer_keys, expected)
         except ChatError:
             raise
         except XApiError as exc:
@@ -113,8 +131,60 @@ class XChatBackend:
         except Exception:
             raise ChatError('Could not prepare a verified encrypted Chat message. No message was sent.') from None
 
+    @staticmethod
+    def message_payload(payload):
+        return {'message_id': payload.message_id,
+                'encoded_message_create_event': payload.encoded_message_create_event,
+                'encoded_message_event_signature': payload.encoded_message_event_signature,
+                'xdk_version': payload.xdk_version}
+
+    def prepare_new(self, recipient_id, body, peer_keys, expected):
+        own = [key for key in self.own_keys if str(key['public_key_version']) == self.identity_version]
+        if len(own) != 1 or not self.chat.matches_registered_key(own[0]['public_key']):
+            raise ChatError('The unlocked sender identity does not match exactly one registered key. Initialization blocked.')
+        if any(not str(key['public_key_version']).isascii() or not str(key['public_key_version']).isdigit() for key in peer_keys):
+            raise ChatError('Recipient key versions could not be ordered safely. Initialization blocked.')
+        latest = max(int(key['public_key_version']) for key in peer_keys)
+        peers = [key for key in peer_keys if int(key['public_key_version']) == latest]
+        if len(peers) != 1:
+            raise ChatError('Recipient has ambiguous latest keys. Initialization blocked.')
+        inputs = []
+        for user_id, key in ((self.sender_id, own[0]), (recipient_id, peers[0])):
+            if self.chat.verify_key_binding(key['public_key'], key['signing_public_key'],
+                                             key['identity_public_key_signature']) is not True:
+                raise ChatError('A participant public-key binding failed verification. No keys were registered.')
+            inputs.append({'user_id': user_id, 'identity_public_key': key['public_key'],
+                           'public_key_version': str(key['public_key_version'])})
+        prepared = self.chat.prepare_conversation_key_change(self.sdk.ConversationKeyChangeParams(inputs))
+        try:
+            if prepared['conversation_id'].replace(':', '-') != expected:
+                raise ChatError('Prepared conversation participants do not match. Initialization blocked.')
+            if not isinstance(prepared['conversation_key'], bytes) or len(prepared['conversation_key']) != 32:
+                raise ChatError('SDK returned an invalid conversation key. Initialization blocked.')
+            key_body = {'conversation_key_version': prepared['conversation_key_version'],
+                'conversation_participant_keys': [
+                    {field: key[field] for field in ('user_id', 'encrypted_conversation_key', 'public_key_version')}
+                    for key in prepared['conversation_participant_keys']],
+                'action_signatures': [
+                    {'message_id': sig['message_id'], 'encoded_message_event_detail': sig['encoded_message_event_detail'],
+                     'message_event_signature': {field: sig['message_event_signature'][field]
+                        for field in ('signature', 'public_key_version', 'signature_version')}}
+                    for sig in prepared['action_signatures']]}
+            payload = self.chat.encrypt_message(self.sdk.EncryptMessageParams(expected, body,
+                conversation_key=prepared['conversation_key'], conversation_key_version=prepared['conversation_key_version']))
+            return self.message_payload(payload) | {'conversation_setup': {'payload': key_body, 'conversation_id': expected}}
+        finally:
+            # Never export or return the raw key; the SDK argument is RAM-only.
+            prepared.pop('conversation_key', None)
+
+    def register_conversation(self, recipient_id, payload):
+        return self.x.add_conversation_keys(self.sender_id, recipient_id, payload)
+
     def transmit(self, recipient_id, payload):
         return self.x.send_chat(self.sender_id, recipient_id, payload)
+
+    def transmit_new(self, conversation_id, payload):
+        return self.x.send_chat(self.sender_id, conversation_id, payload)
 
     def begin_sync(self, recipient_id):
         if not numeric_id(recipient_id) or recipient_id == self.sender_id:
