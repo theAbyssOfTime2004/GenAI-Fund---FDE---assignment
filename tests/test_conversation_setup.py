@@ -194,6 +194,33 @@ class SetupServiceTests(unittest.TestCase):
 
 
 class SetupTransportTests(unittest.TestCase):
+    def test_scaffold_rechecks_history_with_same_token_before_registration(self):
+        from tests.test_conversation_state import scaffold, no_events
+        for changed in (False, True):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as folder:
+                settings=Settings(ROOT,Path(folder),'sqlite://','','','http://localhost/callback')
+                settings.token_path.write_text(json.dumps({'access_token':'test',
+                    'scope':'users.read dm.read dm.write','expires_at':time.time()+7200}))
+                calls=[]
+                def handler(request):
+                    calls.append(request)
+                    self.assertEqual(request.headers['Authorization'],'Bearer test')
+                    if request.url.path=='/2/users/me': return httpx.Response(200,json={'data':{'id':'999'}})
+                    if request.method=='POST': return httpx.Response(200,json={'data':{'conversation_id':'123-999','sequence_id':'key'}})
+                    if request.url.path.endswith('/events'):
+                        history=no_events()
+                        if changed: history['meta']['conversation_key_events']=['racing-key']
+                        return httpx.Response(200,json=history)
+                    self.assertIn('newest_event_id',request.url.params['chat_conversation.fields'])
+                    return httpx.Response(200,json=scaffold())
+                client=XClient(settings,httpx.MockTransport(handler))
+                if changed:
+                    with self.assertRaises(XApiError): client.add_conversation_keys('999','123',setup_payload()['payload'])
+                    self.assertEqual([r.method for r in calls],['GET','GET','GET'])
+                else:
+                    client.add_conversation_keys('999','123',setup_payload()['payload'])
+                    self.assertEqual([r.method for r in calls],['GET','GET','GET','POST'])
+
     def test_registration_checks_identity_and_absence_with_same_token_before_post(self):
         for existing_status in (404, 200, 403):
             with self.subTest(existing_status=existing_status), tempfile.TemporaryDirectory() as folder:
@@ -220,6 +247,32 @@ class SetupTransportTests(unittest.TestCase):
                         client.add_conversation_keys('999', '123', setup_payload()['payload'])
                     self.assertEqual([request.method for request in requests], ['GET', 'GET'])
 class SetupCryptoTests(unittest.TestCase):
+    def test_scaffold_with_explicit_empty_history_can_initialize(self):
+        from tests.test_conversation_state import scaffold, no_events
+        backend=self.backend()
+        original=backend.x.get
+        def get(path,params,scopes):
+            if path.endswith('/events'): return no_events()
+            if path=='chat/conversations/123': return scaffold()
+            return original(path,params,scopes)
+        backend.x.get=get
+        backend.prepare('123','Approved message',allow_new=True)
+        self.assertEqual(self.prepared,1)
+
+    def test_scaffold_does_not_initialize_with_incomplete_or_nonempty_history(self):
+        from tests.test_conversation_state import scaffold, no_events
+        histories=[{'data':[],'meta':{}}, {'meta':{'has_more':True,'result_count':0}},
+                   {'meta':{'has_more':False,'result_count':0,'conversation_key_events':['old-key']}}]
+        for history in histories:
+            backend=self.backend();original=backend.x.get
+            def get(path,params,scopes):
+                if path.endswith('/events'): return history
+                if path=='chat/conversations/123': return scaffold()
+                return original(path,params,scopes)
+            backend.x.get=get
+            with self.assertRaises(ChatError): backend.prepare('123','Approved',allow_new=True)
+            self.assertEqual(self.prepared,0)
+
     def backend(self, *, absent=True, invalid_binding=False, has_history=False, missing_peer=False):
         self.prepared = 0
         self.bindings = []

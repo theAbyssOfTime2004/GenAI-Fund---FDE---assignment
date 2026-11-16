@@ -8,6 +8,7 @@ import threading
 import time
 
 from app.x_client import XApiError
+from app.conversation_state import CAPABILITY_FIELDS, CONVERSATION_FIELDS, empty_direct_metadata, empty_history, recipient_capability
 
 
 class ChatError(ValueError):
@@ -74,6 +75,15 @@ class XChatBackend:
     def close(self):
         self.chat.lock()
 
+    def delivery_mode(self, recipient_id):
+        if not numeric_id(recipient_id) or recipient_id == self.sender_id:
+            raise ChatError('Choose another numeric X account as recipient.')
+        response = self.x.get(f'chat/conversations/{recipient_id}', CAPABILITY_FIELDS, {'users.read', 'dm.read'})
+        mode = recipient_capability(response, self.sender_id, recipient_id)
+        if mode is None:
+            raise ChatError('X did not return a verifiable recipient message capability. No message was prepared.')
+        return mode
+
     def prepare(self, recipient_id, body, allow_new=False):
         if not numeric_id(recipient_id) or recipient_id == self.sender_id:
             raise ChatError('Recipient must be another numeric X user ID.')
@@ -106,7 +116,13 @@ class XChatBackend:
                     raise ChatError('Conversation participants do not match. Send blocked.')
             key_events = response.get('meta', {}).get('conversation_key_events', [])
             if events or key_events:
-                raw = [event['encoded_event'] for event in events if event.get('encoded_event')] + key_events
+                # A message request can precede an encrypted Chat conversation.
+                # That plaintext event is not evidence for encrypted key recovery
+                # and must not be fed into the strict encrypted-event decoder.
+                raw = [event['encoded_event'] for event in events
+                       if event.get('encoded_event') and event.get('conversation_key_version')] + key_events
+                if not raw:
+                    raise ChatError('Existing history has no encrypted key events to recover. Send blocked; keys will not be replaced.')
                 result = self.chat.decrypt_events(self.sdk.DecryptEventsParams(list(dict.fromkeys(raw))))
                 if result.get('errors') or not result.get('conversation_keys', {}).get('latest_version'):
                     raise ChatError('Existing history has missing or unverified keys. Send blocked; existing keys will not be rotated.')
@@ -114,15 +130,16 @@ class XChatBackend:
                 return self.message_payload(payload)
             if not allow_new:
                 raise ChatError('No existing conversation key was found. Enable new-conversation initialization in the send confirmation to proceed.')
-            if response.get('meta', {}).get('next_token'):
+            if response.get('meta', {}).get('next_token') or response.get('meta', {}).get('has_more'):
                 raise ChatError('More existing history remains. Sync it first; no key initialization was attempted.')
             try:
-                self.x.get(f'chat/conversations/{recipient_id}', {}, {'users.read', 'dm.read'})
+                metadata = self.x.get(f'chat/conversations/{recipient_id}', CONVERSATION_FIELDS, {'users.read', 'dm.read'})
             except XApiError as exc:
                 if exc.status_code != 404:
                     raise
             else:
-                raise ChatError('A conversation already exists but its key is unavailable. Sync existing history; keys will not be rotated.')
+                if not (empty_direct_metadata(metadata, self.sender_id, recipient_id) and empty_history(response)):
+                    raise ChatError('A conversation already exists but its key is unavailable. Sync existing history; keys will not be rotated.')
             return self.prepare_new(recipient_id, body, peer_keys, expected)
         except ChatError:
             raise
@@ -181,6 +198,8 @@ class XChatBackend:
         return self.x.add_conversation_keys(self.sender_id, recipient_id, payload)
 
     def transmit(self, recipient_id, payload):
+        if payload.get('transport')=='direct_message':
+            return self.x.send_direct_message(self.sender_id,recipient_id,payload['content']['message']['text'])
         return self.x.send_chat(self.sender_id, recipient_id, payload)
 
     def transmit_new(self, conversation_id, payload):
@@ -206,6 +225,22 @@ class XChatBackend:
         except Exception:
             raise ChatError('Could not load signing keys for this conversation. Sync stopped.') from None
 
+    def begin_dm_sync(self,recipient_id):
+        if not numeric_id(recipient_id) or recipient_id==self.sender_id:
+            raise ChatError('Choose another numeric X account.')
+        identity=self.x.get('users/me',{}, {'users.read','dm.read'})
+        if identity.get('data',{}).get('id')!=self.sender_id:
+            raise ChatError('Connected sender changed. Sync stopped.')
+
+    def read_dm_page(self,recipient_id,token=None):
+        expected='-'.join(sorted((self.sender_id,recipient_id),key=int))
+        params={'max_results':10,'event_types':'MessageCreate',
+            'dm_event.fields':'id,event_type,text,created_at,dm_conversation_id',
+            'expansions':'sender_id','user.fields':'id'}
+        if token is not None:params['pagination_token']=token
+        response=self.x.get(f'dm_conversations/{expected}/dm_events',params,{'users.read','dm.read'})
+        return decode_dm_page(response,self.sender_id,recipient_id)
+
     def read_page(self, recipient_id, token=None):
         params = {'max_results': 10, 'chat_message_event.fields': 'sender_id,created_at,conversation_key_version'}
         if token is not None:
@@ -228,6 +263,29 @@ def event_time(event, wire):
     return None
 
 
+def decode_dm_page(response,sender_id,recipient_id):
+    expected='-'.join(sorted((sender_id,recipient_id),key=int))
+    events=response.get('data',[]);meta=response.get('meta',{})
+    if not isinstance(events,list) or len(events)>10 or not isinstance(meta,dict):
+        raise ChatError('Invalid bounded Direct Messages history page.')
+    records=[];failures=0
+    for event in events:
+        if not isinstance(event,dict) or not numeric_id(event.get('id')):
+            raise ChatError('Invalid DM event identity.')
+        trusted=(event.get('dm_conversation_id')==expected and event.get('sender_id') in (sender_id,recipient_id)
+                 and event.get('event_type')=='MessageCreate' and isinstance(event.get('text'),str)
+                 and len(event['text'])<=10000)
+        if not trusted:failures+=1
+        records.append({'id':event['id'],'event_type':'Message' if trusted else 'Unavailable',
+            'message_id':event['id'] if trusted else '', 'author_id':event.get('sender_id','') if trusted else '',
+            'verified':False,'api_authenticated':trusted,'body':event['text'] if trusted else '',
+            'occurred_at':event_time({},event) if trusted else None})
+    token=meta.get('next_token')
+    if token is not None and (not isinstance(token,str) or not 1<=len(token)<=4096):
+        raise ChatError('Invalid DM history cursor.')
+    return {'events':records,'next_token':token,'failures':failures}
+
+
 def decode_page(chat, sdk, response, sender_id, recipient_id):
     """Bind decrypted data to its original wire event, never to array position."""
     expected = '-'.join(sorted([sender_id, recipient_id], key=int))
@@ -241,7 +299,31 @@ def decode_page(chat, sdk, response, sender_id, recipient_id):
                 or wire.get('conversation_id', expected).replace(':', '-') != expected
                 or wire.get('sender_id') not in (None, sender_id, recipient_id)):
             raise ChatError('Conversation metadata does not match the requested participants. Cursor was not advanced.')
-    raw = [wire['encoded_event'] for wire in wires if wire.get('encoded_event')]
+    # Decode API-reported unencrypted events with a separate, keyless instance.
+    # Never relax signature enforcement on the unlocked encrypted-chat instance.
+    plaintext = {}
+    candidates=[w for w in wires if not w.get('conversation_key_version') and w.get('encoded_event')]
+    if candidates and hasattr(sdk,'Chat'):
+        decoder=None
+        try:
+            decoder=sdk.Chat()
+            decoder.set_reject_unverified(False)
+            plain=decoder.decrypt_events(sdk.DecryptEventsParams([w['encoded_event'] for w in candidates]))
+            for wire in candidates:
+                matches=[x.get('event') for x in plain.get('events',[]) if x.get('original_b64')==wire['encoded_event']]
+                event=matches[0] if len(matches)==1 and isinstance(matches[0],dict) else {}
+                content=event.get('content',{})
+                if (event.get('type')=='Message' and isinstance(content,dict) and content.get('content_type')=='Text'
+                        and event.get('sender_id')==wire.get('sender_id') and event.get('sender_id') in (sender_id,recipient_id)
+                        and str(event.get('conversation_id','')).replace(':','-')==expected
+                        and not event.get('conversation_key_version')
+                        and isinstance(content.get('text'),str) and len(content['text'])<=10000):
+                    plaintext[wire['id']]=event
+        except Exception:
+            pass  # Unresolved events remain unverified in the normal decoder.
+        finally:
+            if decoder is not None: decoder.lock()
+    raw = [wire['encoded_event'] for wire in wires if wire.get('encoded_event') and wire['id'] not in plaintext]
     raw += meta.get('conversation_key_events', [])
     try:
         result = chat.decrypt_events(sdk.DecryptEventsParams(list(dict.fromkeys(raw))))
@@ -251,6 +333,12 @@ def decode_page(chat, sdk, response, sender_id, recipient_id):
         raise ChatError('Could not decode this Chat page. Cursor was not advanced; no automatic retry was made.') from None
     records, failures = [], len(result.get('errors', {}))
     for wire in wires:
+        if wire['id'] in plaintext:
+            event=plaintext[wire['id']]
+            records.append({'id':wire['id'],'event_type':'Message','author_id':event['sender_id'],
+                'message_id':str(event.get('id') or '')[:100], 'verified':False,'api_authenticated':True,
+                'body':event['content']['text'],'occurred_at':event_time(event,wire)})
+            continue
         event = decoded.get(wire.get('encoded_event'), {})
         # Some SDK outputs omit original_b64. Only a unique matching server
         # sequence ID may bind it; never guess using the returned event order.

@@ -6,6 +6,40 @@ from app.chat import ChatError, XChatBackend, decode_page
 
 
 class DecodePageTests(unittest.TestCase):
+    def test_plaintext_is_api_authenticated_using_a_separate_keyless_decoder(self):
+        wire=self.wire()
+        event=self.decoded(verified=False)['event']
+        calls=[]
+        class Keyless:
+            def set_reject_unverified(self,value):calls.append(('reject',value))
+            def decrypt_events(self,raw):return {'events':[{'original_b64':'raw-1','event':event}],'errors':{}}
+            def lock(self):calls.append(('lock',True))
+        chat=SimpleNamespace(decrypt_events=lambda raw:{'events':[],'errors':{}})
+        sdk=SimpleNamespace(Chat=Keyless,DecryptEventsParams=lambda raw:raw)
+        result=decode_page(chat,sdk,{'data':[wire],'meta':{}},'999','123')
+        record=result['events'][0]
+        self.assertFalse(record['verified'])
+        self.assertTrue(record['api_authenticated'])
+        self.assertEqual(record['body'],'Private text 1')
+        self.assertEqual(result['failures'],0)
+        self.assertEqual(calls,[('reject',False),('lock',True)])
+
+    def test_encrypted_or_wrong_sender_cannot_be_accepted_by_plaintext_decoder(self):
+        for encrypted,wrong in [(True,False),(False,True)]:
+            wire=self.wire()
+            if encrypted:wire['conversation_key_version']='1'
+            event=self.decoded(verified=False,sender='777' if wrong else '123')['event']
+            class Keyless:
+                def set_reject_unverified(self,value):pass
+                def decrypt_events(self,raw):return {'events':[{'original_b64':'raw-1','event':event}],'errors':{}}
+                def lock(self):pass
+            sdk=SimpleNamespace(Chat=Keyless,DecryptEventsParams=lambda raw:raw)
+            chat=SimpleNamespace(decrypt_events=lambda raw:{'events':[],'errors':{}})
+            result=decode_page(chat,sdk,{'data':[wire],'meta':{}},'999','123')
+            self.assertFalse(result['events'][0].get('api_authenticated',False))
+            self.assertFalse(result['events'][0]['verified'])
+            self.assertEqual(result['events'][0]['body'],'')
+
     def wire(self, event_id='1', encoded='raw-1', sender='123'):
         return {'id': event_id, 'encoded_event': encoded, 'sender_id': sender,
                 'conversation_id': '123-999', 'created_at': '2026-11-16T00:00:00Z'}

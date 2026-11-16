@@ -96,7 +96,7 @@ class CryptoTests(unittest.TestCase):
             if path.endswith('/public_keys'):
                 return {'data': [key]}
             return {'data': [{'sender_id': '777' if wrong_participant else '123',
-                             'conversation_id': '123-999', 'encoded_event': 'event'}]}
+                             'conversation_id': '123-999', 'encoded_event': 'event', 'conversation_key_version': '1'}]}
         return SimpleNamespace(get=get)
 
     def test_recovery_once_and_key_mismatch_locks_without_encrypting(self):
