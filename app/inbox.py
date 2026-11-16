@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.chat import ChatError
-from app.models import Candidate, ChatEvent, Conversation, SendAttempt, SyncRun, utcnow
+from app.models import Candidate, ChatEvent, ControlledTestSend, Conversation, SendAttempt, SyncRun, utcnow
 from app.x_client import XApiError
 
 
@@ -114,6 +114,10 @@ def as_utc(value):
 def tracking_status(db, sender_id, recipient_id):
     attempt = db.scalar(select(SendAttempt).where(SendAttempt.sender_id == sender_id,
                                                  SendAttempt.recipient_id == recipient_id))
+    test_attempt = db.scalar(select(ControlledTestSend).where(ControlledTestSend.sender_id == sender_id,
+        ControlledTestSend.recipient_id == recipient_id).order_by(ControlledTestSend.id.desc()).limit(1))
+    if test_attempt and (not attempt or as_utc(test_attempt.created_at) > as_utc(attempt.created_at)):
+        attempt = test_attempt
     messages = db.scalars(select(ChatEvent).where(ChatEvent.sender_id == sender_id,
         ChatEvent.recipient_id == recipient_id, ChatEvent.verified.is_(True), ChatEvent.event_type == 'Message')).all()
     incoming = [event for event in messages if event.author_id == recipient_id]

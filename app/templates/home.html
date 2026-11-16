@@ -1,15 +1,16 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="page-heading"><div><span class="eyebrow">DISCOVER & CONNECT</span><h1>Your next conversation<br>starts here.</h1><p class="lead">Build a focused shortlist of people shaping AI and robotics.</p></div><a class="button" href="/campaigns/new">+ New campaign</a></div>
+<p><a class="button secondary" href="/controlled-tests/new">Controlled delivery test (my accounts)</a></p>
 <section class="stats" aria-label="Workspace overview">
   <div><span>Campaigns</span><strong>{{ campaigns|length }}</strong></div>
-  <div><span>People discovered</span><strong>{{ candidate_count }}</strong></div>
+  <div><span>Stored people</span><strong>{{ candidate_count }}</strong></div>
   <div><span>Connection</span><strong class="small-stat">{{ 'Token saved' if token_saved else 'Not connected' }}</strong></div>
 </section>
 <div class="section-heading"><h2>Campaigns</h2><span class="muted">A clear audience. A specific reason to connect.</span></div>
 {% if campaigns %}
 <div class="campaign-grid">{% for campaign in campaigns %}
-  <a class="campaign-card" href="/campaigns/{{ campaign.id }}"><span class="tag">{{ 'Topic search' if campaign.source_type == 'topic' else 'Seed accounts' }}</span><h3>{{ campaign.name }}</h3><p>{{ campaign.segment }}</p><div class="card-bottom"><span>{{ campaign.created_at.strftime('%d %b %Y') }}</span><span>Open campaign ↗</span></div></a>
+  <a class="campaign-card" href="/campaigns/{{ campaign.id }}"><span class="tag">{{ 'Controlled test' if campaign.is_controlled_test else ('Topic search' if campaign.source_type == 'topic' else 'Seed accounts') }}</span><h3>{{ campaign.name }}</h3><p>{{ campaign.segment }}</p><div class="card-bottom"><span>{{ campaign.created_at.strftime('%d %b %Y') }}</span><span>Open campaign ↗</span></div></a>
 {% endfor %}</div>
 {% else %}
 <section class="empty"><div class="empty-icon">↗</div><h2>Make your first shortlist.</h2><p>Choose a topic or start with accounts you already know.<br>Review the evidence before deciding who to contact.</p><a class="button" href="/campaigns/new">Create a campaign</a></section>

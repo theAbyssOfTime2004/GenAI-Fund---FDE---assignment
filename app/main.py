@@ -12,6 +12,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import ROOT, load_settings
+from app.controlled_test import create_controlled_campaign, normalize_test_form
 from app.chat import ChatError, ChatSessions, XChatBackend
 from app.database import make_engine, migrate, session_factory
 from app.discovery import normalize_source, save_results
@@ -19,7 +20,7 @@ from app.drafting import DraftConflict, decide_draft, save_draft
 from app.generation import generate_draft, save_suggestion
 from app.inbox import sync_conversation, tracking_status
 from app.llm import LLMClient, UNKNOWN_LABELS
-from app.models import Campaign, CampaignCandidate, Candidate, ChatEvent, ContactPermission, Conversation, ConversationSetup, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt, SyncRun
+from app.models import Campaign, CampaignCandidate, Candidate, ChatEvent, ContactPermission, ControlledTestSend, Conversation, ConversationSetup, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt, SyncRun
 from app.sending import SendBlocked, body_digest, record_permission, send_approved
 from app.x_client import XApiError, XClient
 
@@ -138,6 +139,30 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     def new_campaign(request: Request):
         return render(request, 'campaign_form.html', {'values': {}, 'error': None})
 
+    @app.get('/controlled-tests/new')
+    def new_controlled_test(request: Request):
+        return render(request, 'controlled_test_form.html', {'values': {}, 'error': None})
+
+    @app.post('/controlled-tests')
+    async def create_controlled_test(request: Request):
+        form = await checked_form(request)
+        values = {key: str(form.get(key, '')).strip() for key in ('name', 'handle', 'attestation')}
+        try:
+            if form.get('confirm_owned') != 'yes' or form.get('confirm_lookup') != 'yes':
+                raise ValueError('Confirm that you control the recipient account and approve one X user lookup.')
+            name, handle, attestation = normalize_test_form(**values)
+        except ValueError as exc:
+            return render(request, 'controlled_test_form.html', {'values': values, 'error': str(exc)}, 422)
+        try:
+            from starlette.concurrency import run_in_threadpool
+            campaign_id, candidate_id = await run_in_threadpool(create_controlled_campaign,
+                sessions, app.state.x_client, name, handle, attestation)
+        except (ValueError, XApiError) as exc:
+            return render(request, 'controlled_test_form.html', {'values': values, 'error': str(exc)}, 422)
+        except Exception:
+            raise HTTPException(503, 'Could not prepare the controlled test. The lookup may have been billed; no messages were sent.') from None
+        return RedirectResponse(f'/campaigns/{campaign_id}/candidates/{candidate_id}/draft', status_code=303)
+
     @app.get('/inbox')
     def inbox_overview(request: Request):
         chat = chat_manager.status(chat_owner(request))
@@ -239,6 +264,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             campaign = db.get(Campaign, campaign_id)
             if not campaign:
                 raise HTTPException(404, 'Campaign not found.')
+            if campaign.is_controlled_test:
+                raise HTTPException(409, 'Controlled tests use their fixed owned recipient; discovery is not available.')
             source_type, source_value = campaign.source_type, campaign.source_value
         try:
             with sessions.begin() as db:
@@ -313,6 +340,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
                                  .order_by(SendAttempt.id.desc())).all()
             setups = db.scalars(select(ConversationSetup).where(ConversationSetup.recipient_id == candidate_id)
                                .order_by(ConversationSetup.id.desc())).all()
+            test_attempts = db.scalars(select(ControlledTestSend).where(ControlledTestSend.recipient_id == candidate_id)
+                                      .order_by(ControlledTestSend.id.desc())).all()
             permission_history = db.scalars(select(PermissionEvent).where(PermissionEvent.recipient_id == candidate_id)
                                            .order_by(PermissionEvent.id.desc()).limit(10)).all()
         return render(request, 'draft.html', {'campaign': campaign, 'candidate': candidate,
@@ -321,6 +350,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             'proposal': proposal, 'proposal_sources': proposal_sources,
             'chat': chat_status, 'permission': permission, 'attempts': attempts, 'permission_history': permission_history,
             'conversation_setups': setups,
+            'test_attempts': test_attempts,
+            'test_message': f'CONTROLLED TEST #{campaign_id}: This is a message between my own test accounts. Please reply TEST-REPLY-{campaign_id}.',
             'body_digest': body_digest(current.body) if current else ''})
 
     @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/permission')
@@ -345,7 +376,12 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/send')
     async def send_message(request: Request, campaign_id: int, candidate_id: str):
         form = await checked_form(request)
-        if form.get('confirm_send') != f'SEND TO {candidate_id}' or form.get('confirm_paid') != 'yes':
+        with sessions() as db:
+            campaign = db.get(Campaign, campaign_id)
+            is_test = bool(campaign and campaign.is_controlled_test)
+        confirmation = f'TEST TO {candidate_id}' if is_test else f'SEND TO {candidate_id}'
+        if (form.get('confirm_send') != confirmation or form.get('confirm_paid') != 'yes'
+                or (is_test and form.get('confirm_controlled') != 'yes')):
             raise HTTPException(422, 'Confirm the exact recipient and X API usage before sending.')
         try:
             draft_id = int(str(form.get('draft_id', '0')))
@@ -364,6 +400,10 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/generate')
     async def generate_message(request: Request, campaign_id: int, candidate_id: str):
         form = await checked_form(request)
+        with sessions() as db:
+            campaign = db.get(Campaign, campaign_id)
+            if campaign and campaign.is_controlled_test:
+                raise HTTPException(409, 'Use the manual controlled-test composer; no AI qualification or fabricated project evidence is needed.')
         if form.get('confirm_ai') != 'yes':
             raise HTTPException(422, 'Confirm AI usage before generating a draft.')
         if not settings.llm_configured:

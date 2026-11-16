@@ -22,6 +22,9 @@ class Campaign(Base):
     source_type: Mapped[str] = mapped_column(String(20))
     source_value: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    is_controlled_test: Mapped[bool] = mapped_column(Boolean, default=False)
+    test_recipient_id: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    test_attestation: Mapped[str] = mapped_column(Text, default='')
 
 
 class Candidate(Base):
@@ -143,6 +146,29 @@ class SendAttempt(Base):
     recipient_id: Mapped[str] = mapped_column(ForeignKey('candidates.id'))
     draft_id: Mapped[int] = mapped_column(ForeignKey('drafts.id'))
     body: Mapped[str] = mapped_column(Text)
+    payload: Mapped[str] = mapped_column(Text)
+    message_id: Mapped[str] = mapped_column(String(100))
+    permission_snapshot: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default='unknown')
+    summary: Mapped[str] = mapped_column(Text, default='')
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    is_controlled_test: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class ControlledTestSend(Base):
+    __tablename__ = 'controlled_test_sends'
+    __table_args__ = (
+        UniqueConstraint('sender_id', 'recipient_id', 'draft_id', name='uq_test_revision'),
+        UniqueConstraint('sender_id', 'recipient_id', 'body_digest', name='uq_test_body'),
+        CheckConstraint("status IN ('unknown', 'accepted', 'blocked')", name='controlled_send_status'),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    sender_id: Mapped[str] = mapped_column(String(30))
+    recipient_id: Mapped[str] = mapped_column(ForeignKey('candidates.id'))
+    campaign_id: Mapped[int] = mapped_column(ForeignKey('campaigns.id'))
+    draft_id: Mapped[int] = mapped_column(ForeignKey('drafts.id'))
+    body: Mapped[str] = mapped_column(Text)
+    body_digest: Mapped[str] = mapped_column(String(64))
     payload: Mapped[str] = mapped_column(Text)
     message_id: Mapped[str] = mapped_column(String(100))
     permission_snapshot: Mapped[str] = mapped_column(Text)

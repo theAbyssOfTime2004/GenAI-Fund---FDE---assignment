@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 
 import send_ledger
 from app.chat import ChatError, numeric_id
-from app.models import CampaignCandidate, ContactPermission, ConversationSetup, Draft, PermissionEvent, SendAttempt, utcnow
+from app.models import Campaign, CampaignCandidate, ContactPermission, ControlledTestSend, ConversationSetup, Draft, PermissionEvent, SendAttempt, utcnow
 from app.x_client import XApiError
 
 
@@ -41,6 +41,13 @@ def check_send(db, sender_id, campaign_id, recipient_id, draft_id, expected_dige
     if not numeric_id(sender_id) or not numeric_id(recipient_id) or sender_id == recipient_id:
         raise SendBlocked('Choose another numeric X account as recipient.')
     link = db.get(CampaignCandidate, (campaign_id, recipient_id))
+    campaign = db.get(Campaign, campaign_id)
+    if campaign and campaign.is_controlled_test and (
+            campaign.test_recipient_id != recipient_id or len(campaign.test_attestation.strip()) < 10):
+        raise SendBlocked('Controlled tests may only target the explicitly recorded owned test account.')
+    if campaign and not campaign.is_controlled_test and db.scalar(select(ControlledTestSend.id).where(
+            ControlledTestSend.sender_id == sender_id, ControlledTestSend.recipient_id == recipient_id).limit(1)):
+        raise SendBlocked('This account pair already has controlled-test contact history. Normal first outreach is blocked.')
     draft = db.get(Draft, draft_id)
     if (not link or link.review_state != 'shortlisted' or not draft or draft.campaign_id != campaign_id
             or draft.candidate_id != recipient_id or draft.status != 'approved'
@@ -81,7 +88,14 @@ def validate_setup(setup, sender_id, recipient_id):
     return setup
 
 
-def send_approved(sessions, settings, chat_sessions, owner, campaign_id, recipient_id, draft_id, expected_digest, expected_sender_id, allow_new=False):
+def send_approved(sessions, settings, chat_sessions, owner, campaign_id, recipient_id, draft_id, expected_digest, expected_sender_id, allow_new=False, _controlled_initial=False):
+    with sessions() as db:
+        campaign = db.get(Campaign, campaign_id)
+        is_test = bool(campaign and campaign.is_controlled_test)
+    if is_test and not _controlled_initial:
+        from app.controlled_test import send_controlled_test
+        return send_controlled_test(sessions, settings, chat_sessions, owner, campaign_id, recipient_id,
+                                   draft_id, expected_digest, expected_sender_id, allow_new)
     with chat_sessions.lease(owner) as backend:
         sender_id = backend.sender_id
         if sender_id != expected_sender_id:
@@ -116,6 +130,7 @@ def send_approved(sessions, settings, chat_sessions, owner, campaign_id, recipie
                     db.connection().exec_driver_sql('BEGIN IMMEDIATE')
                     draft, permission = check_send(db, sender_id, campaign_id, recipient_id, draft_id, expected_digest)
                     attempt = SendAttempt(sender_id=sender_id, recipient_id=recipient_id, draft_id=draft_id,
+                        is_controlled_test=is_test,
                         body=draft.body, payload=json.dumps(payload), message_id=payload['message_id'], status='unknown',
                         permission_snapshot=json.dumps({'status': permission.status, 'evidence': permission.evidence,
                             'recorded_at': permission.updated_at.isoformat(), 'approved_at': draft.decided_at.isoformat()}),

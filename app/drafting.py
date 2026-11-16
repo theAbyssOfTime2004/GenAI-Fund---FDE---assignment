@@ -3,7 +3,7 @@ import json
 
 from sqlalchemy import select, update
 
-from app.models import Draft, Evidence, utcnow
+from app.models import Campaign, Draft, Evidence, utcnow
 
 
 class DraftConflict(ValueError):
@@ -26,6 +26,13 @@ def save_draft(db, campaign_id, candidate_id, body, previous_id, *, source_snaps
         return current
     evidence = db.scalars(select(Evidence).where(Evidence.campaign_id == campaign_id,
         Evidence.candidate_id == candidate_id).order_by(Evidence.id)).all()
+    campaign = db.get(Campaign, campaign_id)
+    if campaign and campaign.is_controlled_test:
+        if campaign.test_recipient_id != candidate_id or len(campaign.test_attestation.strip()) < 10:
+            raise ValueError('This account is not the recorded controlled-test recipient.')
+        source_snapshot = [{'kind': 'controlled_test', 'source_id': 'test:' + candidate_id,
+            'url': 'https://x.com/i/user/' + candidate_id, 'text': campaign.test_attestation,
+            'posted_at': '', 'label': 'Operator ownership attestation, not project evidence'}]
     if not evidence and source_snapshot is None and current:
         previous_sources = json.loads(current.evidence_snapshot)
         if any(item.get('kind') == 'profile' for item in previous_sources):

@@ -124,3 +124,6 @@ class XClient:
                 'max_results': 5, 'exclude': 'retweets,replies', 'tweet.fields': 'created_at,author_id'})
             posts.extend(response.get('data', []))
         return users, posts
+
+    def lookup_test_account(self, handle):
+        return self.get('users/by/username/' + handle, {'user.fields': 'description'}, {'users.read'}).get('data', {})

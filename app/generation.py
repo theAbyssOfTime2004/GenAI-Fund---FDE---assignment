@@ -21,6 +21,8 @@ def generate_draft(sessions, client, model, campaign_id, candidate_id, previous_
             link = db.get(CampaignCandidate, (campaign_id, candidate_id))
             if not link or link.review_state != 'shortlisted':
                 raise DraftConflict('Shortlist this candidate before AI drafting.')
+            if db.get(Campaign, campaign_id).is_controlled_test:
+                raise DraftConflict('Controlled delivery tests use manual messages, not AI qualification.')
             current = current_draft(db, campaign_id, candidate_id)
             if (current.id if current else 0) != previous_id:
                 raise DraftConflict('Draft changed. Reload before generating.')
