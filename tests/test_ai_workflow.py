@@ -157,9 +157,18 @@ class WorkflowTests(unittest.TestCase):
         for bad in [{**MESSAGE, 'opening': MESSAGE['opening'] + ' https://evil.example'},
                     {**MESSAGE, 'approved': True},
                     {**MESSAGE, 'opening': MESSAGE['opening'] + ' GenAI Fund invests in robotics.'},
+                    {**MESSAGE, 'opening': MESSAGE['opening'] + ' Contact us anytime.'},
                     {**MESSAGE, 'opening': MESSAGE['opening'] + '\u202eevil'}]:
             with self.subTest(bad=bad):
                 client = ScriptedClient(writes=[bad, MESSAGE])
                 result = run_workflow(client, PAYLOAD, 'builder')
                 self.assertEqual(result['body'], MESSAGE['opening'] + '\n\nWould you be open to a conversation with GenAI Fund?')
                 self.assertEqual(len(client.calls), 4)
+                self.assertTrue(client.calls[2][1]['repair_issues'][0].startswith('invalid_output: '))
+
+    def test_uppercase_us_country_code_is_allowed_while_lowercase_us_is_blocked(self):
+        from app.ai_workflow import validate_message
+        valid = {**MESSAGE, 'opening': 'Hi, I saw your robot hand post in the US.'}
+        self.assertIn('in the US.', validate_message(valid, SELECTION)['body'])
+        with self.assertRaises(LLMError):
+            validate_message({**MESSAGE, 'opening': 'Hi, I saw your robot hand post. Reach out to us.'}, SELECTION)

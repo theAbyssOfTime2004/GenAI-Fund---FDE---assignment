@@ -33,7 +33,7 @@ def validate_message(result, selection):
     if (any(unicodedata.category(c).startswith('C') and c not in '\n\t' for c in body)
             or re.search(r'https?://|www\.|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}', body, re.I)):
         raise LLMError('AI messages must not contain links, email addresses or control characters.')
-    if re.search(r"\b(?:fund|we|our|ours|us|my|i am)\b|\bi['’]m\b", body, re.I):
+    if re.search(r"\b(?:fund|we|our|ours|my|i am)\b|\bi['’]m\b", body, re.I) or re.search(r"\b(?:us|Us)\b", body):
         raise LLMError('Sender wording is reserved for the fixed invitation.')
     if selection['source_id'].startswith('profile:') and re.search(r'\bpost\b', body, re.I):
         raise LLMError('The selected source is a profile bio, not a post.')
@@ -106,9 +106,9 @@ def run_workflow(client, payload, username, record=None):
             return {'mode': 'fallback', 'candidate': None}
         try:
             candidate = validate_message(raw, selection)
-        except LLMError:
-            emit(step, outcome='invalid_output')
-            return {'candidate': None, 'issues': ['invalid_output'], 'mode': 'invalid'}
+        except LLMError as exc:
+            emit(step, outcome='invalid_output', detail=str(exc))
+            return {'candidate': None, 'issues': ['invalid_output: ' + str(exc)], 'mode': 'invalid'}
         emit(step, outcome='valid_structure', candidate=candidate)
         return {'candidate': candidate, 'mode': 'review'}
 

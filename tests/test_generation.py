@@ -303,12 +303,17 @@ class GenerationTests(unittest.TestCase):
                                db.scalars(select(Evidence)).all())
 
     def test_adapter_request_limits_and_error_redaction(self):
-        settings = replace(self.settings, llm_api_key='private-api-key', llm_model='test-model')
+        settings = replace(self.settings, llm_api_key='private-api-key',
+                           llm_model='mlx-community/Qwen3.8-27B-4bit',
+                           llm_base_url='http://127.0.0.1:8080/v1')
         calls = []
         def handler(request):
             calls.append(request)
             body = json.loads(request.content)
+            self.assertEqual(body['model'], 'mlx-community/Qwen3.8-27B-4bit')
+            self.assertEqual(body['max_tokens'], 1200)
             self.assertEqual(body['max_completion_tokens'], 1200)
+            self.assertEqual(body['response_format'], {'type': 'json_object'})
             self.assertEqual(len(body['messages']), 2)
             self.assertEqual(request.url.path, '/v1/chat/completions')
             return httpx.Response(200, json={'choices': [{'finish_reason': 'stop',

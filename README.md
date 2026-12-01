@@ -23,10 +23,12 @@ used an explicitly approved unencrypted route. See [VALIDATION.md](VALIDATION.md
   the Direct Messages API without recipient keys or conversation-key setup.
   `none` blocks sending. B's passcode is not required. Use owned/test
   accounts or recipients who have agreed to contact.
-- Optional AI: a Chat Completions compatible endpoint supporting the requested
-  structured JSON responses. Tested locally with vLLM, model alias `qwen3-4b`
-  (`Qwen/Qwen3-4B-Instruct-2507-FP8`). Docker/GPU/model download are separate
-  prerequisites; they are not included in a Python setup time estimate.
+- Optional AI (discovery screening & drafting): a Chat Completions compatible
+  endpoint supporting structured JSON responses. Configured for local Apple
+  Silicon MLX serving via `mlx-vlm` with `mlx-community/Qwen3.8-27B-4bit`
+  (`http://127.0.0.1:8080/v1`, ~17–22 GB unified memory). Model download and
+  server setup are separate prerequisites; they are not included in a Python
+  setup time estimate.
 
 The UI starts without X or AI credentials. Discovery/sending need X; controlled
 delivery tests can use a manually written message without AI.
@@ -48,19 +50,24 @@ that directory, while `APP_DATA_DIR` only changes the web application's storage.
 The optional native Chat SDK is pinned to `chatxdk==0.7.2`; a previous `.local/sdk`
 installation is also supported, but is not supplied in the source archive.
 
-For an already running local vLLM server on port 8000:
+For local Apple Silicon MLX screening and drafting (`mlx_vlm.server --model mlx-community/Qwen3.8-27B-4bit --port 8080`):
 
 ```dotenv
 LLM_API_KEY=local
-LLM_MODEL=qwen3-4b
-LLM_BASE_URL=http://127.0.0.1:8000/v1
+LLM_MODEL=mlx-community/Qwen3.8-27B-4bit
+LLM_BASE_URL=http://127.0.0.1:8080/v1
+LLM_TIMEOUT_SECONDS=120
 ```
 
-Use the actual model ID returned by `http://127.0.0.1:8000/v1/models`. Start Docker
-Desktop and the model container first if using Docker. A hosted provider can
-instead use its HTTPS base URL, API key and model ID. Public evidence and proposed
-message text are shared with that provider only after explicit UI confirmation,
-either per generation or through a session approval (see below).
+A single local `mlx_vlm.server` process handles both discovery screening
+(enum-only JSON, capped at 160 output tokens per account) and AI drafting. A
+hosted Chat Completions provider can instead use its HTTPS base URL, API key
+and model ID. Public evidence and proposed message text are shared with the
+drafting provider only after explicit UI confirmation, either per generation or
+through a session approval (see below). If AI is unconfigured or unreachable
+during discovery, profiles and posts are still saved as `Needs evidence` for
+manual review with no regex fallback, and can be re-screened later via
+**Re-screen with AI (0 X calls)**.
 
 Connect X with the web server stopped (both use port 3000):
 
@@ -76,12 +83,16 @@ authentication or production deployment hardening.
 ## Campaign workflow
 
 1. Create a campaign with an audience description and topic query or seed handles.
-2. Approve a bounded discovery run. Inspect bio, source posts and preliminary fit
-   signals; shortlist a candidate yourself. Filter the list by review state
-   (All, Unreviewed, Shortlisted, Dismissed); shortlisted people show a
-   **Compose / review message** button. People are listed by review state
-   (shortlisted, unreviewed, dismissed), then keyword signal (`Work signals`
-   first), newest source post, and name.
+2. Approve a bounded discovery run. Discovered profiles and posts are stored in
+   SQLite first, then screened via the configured LLM (`mlx-community/Qwen3.8-27B-4bit`,
+   enum-only JSON, max 160 output tokens per account) — or left as `Needs evidence`
+   for manual review if AI is unconfigured/unavailable (no regex fallback). You
+   can also re-screen already-saved accounts later with **Re-screen with AI (0 X calls)**.
+   Inspect bio, source posts and screening signals; shortlist a candidate yourself.
+   Filter the list by review state (All, Unreviewed, Shortlisted, Dismissed);
+   shortlisted people show a **Compose / review message** button. People are listed
+   by review state (shortlisted, unreviewed, dismissed), then screening signal
+   (`Work signals` first), newest source post, and name.
 3. Generate an AI suggestion, if configured. Assessment separates candidate fit
    from evidence strength. Concrete project work can support a project-specific
    opening; a relevant self-reported role can support exploratory outreach.
@@ -218,8 +229,8 @@ not an atomic lock against another X client creating the conversation concurrent
 
 | Action | Bound per UI run |
 | --- | --- |
-| Topic discovery | One search page, up to 10 posts plus included authors |
-| Seed discovery | Up to 3 users and 5 posts per user, up to 4 requests |
+| Topic discovery | One search page, up to 10 posts plus included authors; up to 10 AI screening calls (160 output tokens each) |
+| Seed discovery | Up to 3 users and 5 posts per user, up to 4 requests; up to 3 AI screening calls (160 output tokens each) |
 | Controlled recipient lookup | One user lookup |
 | AI suggestion | Up to 5 model calls, each capped at 1,200 output tokens |
 | Chat unlock | Sender/recipient-independent sender metadata/key recovery reads |

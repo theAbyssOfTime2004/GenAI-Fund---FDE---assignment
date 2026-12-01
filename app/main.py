@@ -18,7 +18,7 @@ from app.controlled_test import create_controlled_campaign, normalize_test_form
 from app.attention import attention_items
 from app.chat import ChatError, ChatSessions, XChatBackend
 from app.database import make_engine, migrate, session_factory
-from app.discovery import normalize_source, save_results
+from app.discovery import apply_screening, discovery_summary, load_campaign_candidates, normalize_source, save_results, screen_discovered
 from app.drafting import DraftConflict, decide_draft, save_draft
 from app.generation import generate_draft, save_suggestion
 from app.inbox import sync_conversation, tracking_status
@@ -56,7 +56,7 @@ SIGNAL_ORDER = {'Work signals': 0}
 
 
 def sort_candidates(rows):
-    """Order campaign rows in place: review state, then keyword signal, newest evidence, name.
+    """Order campaign rows in place: review state, then screening signal, newest evidence, name.
 
     Before anyone is shortlisted every row is unreviewed, so the list is effectively
     ranked by signal. Rows need 'link', 'candidate' and 'evidence' (newest post first).
@@ -393,7 +393,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             sort_candidates(rows)
             runs = db.scalars(select(DiscoveryRun).where(DiscoveryRun.campaign_id == campaign_id)
                              .order_by(DiscoveryRun.id.desc()).limit(10)).all()
-        return render(request, 'campaign.html', {'campaign': campaign, 'rows': rows, 'runs': runs})
+        return render(request, 'campaign.html', {'campaign': campaign, 'rows': rows, 'runs': runs,
+            'llm_configured': settings.llm_configured, 'llm_model': settings.llm_model})
 
     @app.post('/campaigns/{campaign_id}/archive')
     async def archive_campaign(request: Request, campaign_id: int):
@@ -431,7 +432,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
                 raise HTTPException(404, 'Campaign not found.')
             if campaign.is_controlled_test:
                 raise HTTPException(409, 'Controlled tests use their fixed owned recipient; discovery is not available.')
-            source_type, source_value = campaign.source_type, campaign.source_value
+            source_type, source_value, segment = campaign.source_type, campaign.source_value, campaign.segment
         try:
             with sessions.begin() as db:
                 run = DiscoveryRun(campaign_id=campaign_id, status='running')
@@ -443,16 +444,48 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         try:
             users, posts = app.state.x_client.discover(source_type, source_value)
             with sessions.begin() as db:
-                save_results(db, campaign_id, users, posts)
+                discovered = save_results(db, campaign_id, users, posts)
+            assessments, stats = screen_discovered(app.state.llm_client, segment, discovered)
+            with sessions.begin() as db:
+                apply_screening(db, campaign_id, assessments)
                 run = db.get(DiscoveryRun, run_id)
                 run.status = 'complete'
                 run.resources_read = len(users) + len(posts)
-                run.summary = f'Received {len(users)} profiles and {len(posts)} posts. Stored evidence and merged duplicate user IDs. Preliminary keyword screening; no AI assessment yet.'
+                run.summary = discovery_summary(len(users), len(posts), stats)
         except Exception as exc:
             with sessions.begin() as db:
                 run = db.get(DiscoveryRun, run_id)
                 run.status = 'failed'
                 run.summary = str(exc) if isinstance(exc, XApiError) else 'Discovery could not finish. Some reads may have been billed. No automatic retry was made.'
+
+    @app.post('/campaigns/{campaign_id}/rescreen')
+    async def rescreen_campaign(request: Request, campaign_id: int):
+        await checked_form(request)
+        ensure_active(campaign_id)
+        if not settings.llm_configured:
+            raise HTTPException(422, 'Configure LLM_API_KEY and LLM_MODEL locally before AI screening.')
+        from starlette.concurrency import run_in_threadpool
+        with campaign_operation(campaign_id):
+            stats = await run_in_threadpool(run_rescreen, campaign_id)
+        status_flag = '&screen_error=1' if stats['failed'] else ''
+        return RedirectResponse(
+            f"/campaigns/{campaign_id}?rescreened={stats['screened']}&total={stats['total']}{status_flag}",
+            status_code=303,
+        )
+
+    def run_rescreen(campaign_id):
+        with sessions() as db:
+            campaign = db.get(Campaign, campaign_id)
+            if not campaign:
+                raise HTTPException(404, 'Campaign not found.')
+            if campaign.is_controlled_test:
+                raise HTTPException(409, 'Controlled tests use their fixed owned recipient; screening is not available.')
+            segment = campaign.segment
+            saved = load_campaign_candidates(db, campaign_id)
+        assessments, stats = screen_discovered(app.state.llm_client, segment, saved)
+        with sessions.begin() as db:
+            apply_screening(db, campaign_id, assessments)
+        return stats
 
     @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/review')
     async def review(request: Request, campaign_id: int, candidate_id: str):

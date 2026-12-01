@@ -15,9 +15,19 @@ web share this default location. Custom `APP_DATA_DIR` only affects web storage.
 ## Evidence to approval
 
 Campaigns contain a declared audience and bounded topic/seed discovery settings.
-Discovery stores profiles/posts and merges repeated user IDs. Keyword screening
-is preliminary; the human shortlists. Controlled-test campaigns instead bind an
-owned recipient through direct lookup and never claim audience qualification.
+Discovery stores profiles/posts and merges repeated user IDs in SQLite before any
+screening call so paid X reads are never lost. When an LLM is configured (default
+local setup: `mlx-community/Qwen3.8-27B-4bit` on `mlx_vlm.server`), `app/llm.py`
+screens each discovered account outside the DB write lock using a bounded
+enum-only JSON call (`max_tokens=160`) and maps validated enum codes into
+code-owned labels (`Work signals`, `Check account type`, `Needs evidence`) so
+untrusted profile/post text never generates free-form text into SQLite. If AI is
+unconfigured or unreachable, there is no regex fallback — candidates remain
+`Needs evidence` for manual review, connection errors circuit-break the rest of
+the run, and **Re-screen with AI** can screen saved evidence later with zero X
+API calls. The human still makes the shortlist decision. Controlled-test campaigns
+instead bind an owned recipient through direct lookup and never claim audience
+qualification.
 
 The AI graph assesses candidate fit and evidence strength independently. Input
 includes campaign audience, public bio and up to three recent posts. Code assigns

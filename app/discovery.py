@@ -1,8 +1,9 @@
-"""Evidence persistence and conservative, explicitly non-AI screening."""
+"""Evidence persistence and bounded AI discovery screening (no regex fallback)."""
 import re
 
 from sqlalchemy import select
 
+from app.llm import LLMConnectionError, LLMError
 from app.models import Candidate, CampaignCandidate, Evidence, utcnow
 
 
@@ -20,28 +21,14 @@ def normalize_source(source_type, value):
     return ' '.join(handles)
 
 
-def assess(bio, posts):
-    profile_signal = re.search(r'\b(founder|co-founder|researcher|engineer|roboticist|phd|building)\b', bio, re.I)
-    work_signal = re.search(r'\b(i built|we built|our robot|my research|our research|we released|i released)\b',
-                            ' '.join(post['text'] for post in posts), re.I)
-    publisher = re.search(r'\b(news|marketing|paid collabs|kol manager)\b', bio, re.I)
-    if publisher:
-        return 'Check account type', 'Bio contains publishing or promotion terms. Confirm this is a relevant individual before shortlisting.'
-    if profile_signal or work_signal:
-        signals = []
-        if profile_signal:
-            signals.append(f'bio contains “{profile_signal.group()}”')
-        if work_signal:
-            signals.append(f'post contains “{work_signal.group()}”')
-        return 'Work signals', 'Preliminary keyword screen: ' + '; '.join(signals) + '. Role, project ownership, location and segment fit still need human review.'
-    return 'Needs evidence', 'Topic match or seed input alone does not establish builder, founder or researcher status. Review the profile and posts.'
-
-
 def save_results(db, campaign_id, users, posts):
+    """Persist discovered profiles and posts; return candidate inputs for screening."""
     by_author = {}
     for post in posts:
         if str(post.get('id', '')).isdigit() and str(post.get('author_id', '')).isdigit():
             by_author.setdefault(str(post['author_id']), []).append(post)
+    seen_ids = []
+    seen = set()
     for user in users:
         user_id = str(user.get('id', ''))
         if not user_id.isdigit():
@@ -58,7 +45,8 @@ def save_results(db, campaign_id, users, posts):
         link = db.get(CampaignCandidate, (campaign_id, user_id))
         if link is None:
             link = CampaignCandidate(campaign_id=campaign_id, candidate_id=user_id,
-                                     assessment='Needs evidence', reason='Awaiting evidence review.')
+                                     assessment='Needs evidence',
+                                     reason='Awaiting AI screening.')
             db.add(link)
         for post in by_author.get(user_id, []):
             present = db.scalar(select(Evidence.id).where(Evidence.campaign_id == campaign_id,
@@ -67,7 +55,112 @@ def save_results(db, campaign_id, users, posts):
                 db.add(Evidence(campaign_id=campaign_id, candidate_id=user_id, post_id=str(post['id']),
                     text=post.get('text', ''), posted_at=post.get('created_at', '')))
                 db.flush()
-        all_posts = db.scalars(select(Evidence).where(Evidence.campaign_id == campaign_id,
-            Evidence.candidate_id == user_id)).all()
-        link.assessment, link.reason = assess(candidate.bio, [{'text': post.text} for post in all_posts])
+        if user_id not in seen:
+            seen.add(user_id)
+            seen_ids.append(user_id)
     db.flush()
+    discovered = []
+    for user_id in seen_ids:
+        candidate = db.get(Candidate, user_id)
+        all_posts = db.scalars(select(Evidence).where(Evidence.campaign_id == campaign_id,
+            Evidence.candidate_id == user_id).order_by(Evidence.posted_at.desc())).all()
+        discovered.append({
+            'candidate_id': user_id,
+            'bio': candidate.bio,
+            'posts': [{'text': post.text} for post in all_posts],
+        })
+    return discovered
+
+
+def screen_discovered(llm_client, campaign_audience, discovered):
+    """Screen discovered candidates with the configured LLM; no regex fallback."""
+    total = len(discovered)
+    if total == 0:
+        return {}, {'mode': 'empty', 'screened': 0, 'failed': 0, 'total': 0}
+    if llm_client is None or not getattr(llm_client, 'configured', False) or not hasattr(llm_client, 'screen'):
+        assessments = {
+            item['candidate_id']: (
+                'Needs evidence',
+                'AI screening is not configured. Configure LLM_API_KEY and LLM_MODEL to screen '
+                'discovered accounts, or review the profile and posts manually.',
+            )
+            for item in discovered
+        }
+        return assessments, {'mode': 'unconfigured', 'screened': 0, 'failed': 0, 'total': total}
+
+    assessments = {}
+    screened = 0
+    failed = 0
+    connection_broken = False
+    for item in discovered:
+        candidate_id = item['candidate_id']
+        if connection_broken:
+            assessments[candidate_id] = (
+                'Needs evidence',
+                'AI provider was unreachable during discovery screening. '
+                'Review the profile and posts manually.',
+            )
+            failed += 1
+            continue
+        try:
+            assessments[candidate_id] = llm_client.screen(
+                item['bio'], item['posts'], campaign_audience=campaign_audience
+            )
+            screened += 1
+        except LLMConnectionError:
+            connection_broken = True
+            assessments[candidate_id] = (
+                'Needs evidence',
+                'AI provider was unreachable during discovery screening. '
+                'Review the profile and posts manually.',
+            )
+            failed += 1
+        except LLMError:
+            assessments[candidate_id] = (
+                'Needs evidence',
+                'AI screening could not evaluate this account. '
+                'Review the profile and posts manually.',
+            )
+            failed += 1
+
+    mode = 'unavailable' if screened == 0 and failed > 0 else 'ai'
+    return assessments, {'mode': mode, 'screened': screened, 'failed': failed, 'total': total}
+
+
+def load_campaign_candidates(db, campaign_id):
+    """Load already-persisted candidates and evidence for re-screening without X API calls."""
+    links = db.scalars(select(CampaignCandidate).where(CampaignCandidate.campaign_id == campaign_id)).all()
+    items = []
+    for link in links:
+        candidate = link.candidate
+        all_posts = db.scalars(select(Evidence).where(Evidence.campaign_id == campaign_id,
+            Evidence.candidate_id == link.candidate_id).order_by(Evidence.posted_at.desc())).all()
+        items.append({
+            'candidate_id': link.candidate_id,
+            'bio': candidate.bio,
+            'posts': [{'text': post.text} for post in all_posts],
+        })
+    return items
+
+
+def apply_screening(db, campaign_id, assessments):
+    for candidate_id, (assessment, reason) in assessments.items():
+        link = db.get(CampaignCandidate, (campaign_id, candidate_id))
+        if link is not None:
+            link.assessment = assessment
+            link.reason = reason
+    db.flush()
+
+
+def discovery_summary(user_count, post_count, stats):
+    base = f'Received {user_count} profiles and {post_count} posts. Stored evidence and merged duplicate user IDs.'
+    if stats['total'] == 0:
+        return base
+    if stats['mode'] == 'unconfigured':
+        return base + ' AI screening is not configured; accounts were saved as Needs evidence for manual review.'
+    if stats['mode'] == 'unavailable':
+        return base + ' AI screening was unavailable; accounts were saved as Needs evidence for manual review.'
+    if stats['failed']:
+        return (base + f" Screened {stats['screened']}/{stats['total']} accounts with AI; "
+                f"{stats['failed']} left as Needs evidence (AI unavailable). Human review required.")
+    return base + f" Screened {stats['screened']}/{stats['total']} accounts with AI; human review required."

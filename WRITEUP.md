@@ -41,8 +41,10 @@ automatic retry instead of risking duplicate outreach. Controlled tests permit
 explicitly approved, distinct repeat messages without resetting initial-send
 history. Reply tracking counts authenticated recipient text after the tracked send,
 excluding own messages, old text and non-message events. Archived campaigns keep
-their history but refuse changes. The discovery keyword screen is preliminary and
-noisy; the AI fit assessment runs per candidate when drafting.
+their history but refuse changes. Discovery screening uses the configured LLM
+(`mlx-community/Qwen3.8-27B-4bit`, enum-only JSON capped at 160 output tokens
+per account, mapped to code-owned labels) without regex fallback, and the full
+LangGraph drafting workflow runs per shortlisted candidate when drafting.
 
 The operator confirmed real discovery, A-to-B receipt and reply. New owned C,
 not following A, received a Direct Messages request in Requests → Other, accepted

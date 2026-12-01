@@ -18,6 +18,7 @@ class Settings:
     llm_api_key: str = field(default='', repr=False)
     llm_model: str = ''
     llm_base_url: str = 'https://api.openai.com/v1'
+    llm_timeout_seconds: float = 120.0
 
     @property
     def llm_configured(self) -> bool:
@@ -40,6 +41,18 @@ class Settings:
         except FileExistsError:
             pass
         return path.read_text(encoding='utf-8')
+
+
+def _parse_timeout(raw: str | None, default: float, name: str) -> float:
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        value = float(str(raw).strip())
+    except ValueError as exc:
+        raise ValueError(f'{name} must be a positive number.') from exc
+    if value <= 0:
+        raise ValueError(f'{name} must be a positive number.')
+    return value
 
 
 def load_settings(root: Path = ROOT) -> Settings:
@@ -65,4 +78,5 @@ def load_settings(root: Path = ROOT) -> Settings:
         redirect_uri=values.get('X_REDIRECT_URI', 'http://127.0.0.1:3000/auth/x/callback'),
         llm_api_key=values.get('LLM_API_KEY', ''), llm_model=values.get('LLM_MODEL', ''),
         llm_base_url=values.get('LLM_BASE_URL', 'https://api.openai.com/v1').rstrip('/'),
+        llm_timeout_seconds=_parse_timeout(values.get('LLM_TIMEOUT_SECONDS'), 120.0, 'LLM_TIMEOUT_SECONDS'),
     )
