@@ -189,6 +189,9 @@ class HostedTests(HostedBase):
         self.assertIn('✓ Sent.', sent.text)
         self.assertEqual(len(self.x.sent), 1)
         self.assertEqual(self.x.sent[0][2], body)
+        home = self.client.get('/').text
+        self.assertIn('Setup complete', home)  # the finished checklist collapses
+        self.assertNotIn('Next step', home)
         self.assertIn('encrypted', self.x.sent[0][3])
         again = self.client.post(f'{path}/candidates/{RECIPIENT}/send', data=form | {'confirm_paid': 'yes'})
         self.assertEqual(again.status_code, 409)

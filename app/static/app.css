@@ -189,3 +189,6 @@ input:focus,textarea:focus,select:focus{outline:2px solid #9ccdb2;border-color:v
 .button.busy{opacity:.85;cursor:progress}
 .spinner{width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;display:inline-block;animation:spin .8s linear infinite;margin-right:2px}
 @keyframes spin{to{transform:rotate(360deg)}}
+
+.setup-done{align-self:start}
+.setup-done summary{display:flex;gap:10px;align-items:center;color:var(--ink);font-weight:500}

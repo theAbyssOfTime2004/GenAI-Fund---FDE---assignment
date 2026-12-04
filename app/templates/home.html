@@ -12,17 +12,19 @@
 {% endif %}
 
 <div class="grid-2">
-  <section class="panel" aria-labelledby="start-title">
-    <h2 id="start-title">Getting started</h2>
-    <ol class="checklist">
+  {% set checklist %}<ol class="checklist">
     {% for step in steps %}
       <li class="{{ 'done' if step.done else ('current' if next_step and step.label == next_step.label else '') }}">
         <span class="num">{{ '✓' if step.done else loop.index }}</span><span class="label">{{ step.label }}</span>
         {% if not step.done %}<a href="{{ step.href }}">{{ step.action }}</a>{% endif %}
       </li>
     {% endfor %}
-    </ol>
-  </section>
+    </ol>{% endset %}
+  {% if next_step %}
+  <section class="panel" aria-labelledby="start-title"><h2 id="start-title">Getting started</h2>{{ checklist }}</section>
+  {% else %}
+  <details class="panel setup-done"><summary><span class="tag good">✓ Setup complete</span> X is connected and your first message is sent.</summary>{{ checklist }}</details>
+  {% endif %}
   {% include "attention.html" %}
 </div>
 

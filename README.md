@@ -21,6 +21,11 @@ so no Chat passcode or encryption SDK is needed. All approval, contact basis and
 "never twice" guards are unchanged. Campaigns now also have a **goal** and a
 human-written **closing line** used in every draft.
 
+Live check (December 5, 2026, hosted mode on a local machine): login, Connect X,
+discovery with AI screening, AI drafting, a one-click A to B test send through
+the Direct Messages API (both accounts use X Chat passcodes) and reply tracking
+all worked. Details in [VALIDATION.md](VALIDATION.md).
+
 - Using it: [QUICKSTART.md](QUICKSTART.md) (one page).
 - Putting it on a free server with HTTPS: [DEPLOY.md](DEPLOY.md) (Docker + Caddy).
 

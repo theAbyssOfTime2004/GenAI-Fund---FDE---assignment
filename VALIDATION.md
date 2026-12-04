@@ -1,6 +1,6 @@
 # Validation record
 
-Updated November 17, 2026. Claims below distinguish observed account behavior
+Updated December 5, 2026 (hosted mode section added; earlier entries from November 17, 2026). Claims below distinguish observed account behavior
 from tests with substituted services. Live sends were limited to the operator's
 explicitly authorized owned recipients B and C.
 
@@ -23,6 +23,34 @@ The supplied screenshots are private development evidence and are excluded from
 the submission archive. The current 3:35 demo is a fresh, complete UI recording:
 live discovery, local AI, human review/approval, a new controlled A-to-C message,
 verified reply and repeat sync. Only labelled AI/recipient waits are accelerated.
+
+## Hosted mode live test (December 5, 2026)
+
+Branch `MaiDang/hosted-revamp`, run on the operator's computer in hosted mode
+(`APP_MODE=hosted`, `http://127.0.0.1:3000`, separate data folder). Reported by
+the operator; live sends went only to the operator's own accounts.
+
+| Check | Result |
+| --- | --- |
+| App login and forced password change | Worked; temporary password replaced at first sign in |
+| Connect X in the browser (OAuth 2.0 + PKCE) | First try failed with `unauthorized_client`: the local `.env` held an old Client Secret. After updating it, Connect X worked |
+| Topic discovery and AI screening | Worked with local MLX `mlx-community/Qwen3.8-27B-4bit`; when the MLX server was off, the app showed the new "AI could not sort" warning instead of judging people |
+| AI search ideas | Local model returned 3 to 4 usable searches; a literal `AND` it produced is now removed by code |
+| AI drafting | Worked; a draft for a discovered stranger was reviewed but deliberately **not sent** |
+| Own-account test A to B through the Direct Messages API | Sent with one click after approval. **Both A and B had X Chat passcodes set up.** B saw the message in Chat after entering B's own passcode |
+| Reply tracking | B replied; **Check for replies** found it and tracking showed replied |
+| Getting started checklist | All six steps ticked after the send |
+
+What this settles: a normal Direct Message reaches a recipient who uses encrypted
+X Chat, with no passcode needed on the sending side. The hosted app does not use
+encrypted sending at all.
+
+Not yet checked live: the deployed server with HTTPS, a hosted AI provider, the
+browser confirmation on "They asked to stop", and first contact to an owned
+account that does not follow the sender in hosted mode (this route was verified
+on November 17 with account C).
+
+Automated suite on this branch: 198 tests pass.
 
 ## Automated and local checks
 
