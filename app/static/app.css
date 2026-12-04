@@ -191,7 +191,8 @@ input:focus,textarea:focus,select:focus{outline:2px solid #9ccdb2;border-color:v
 @keyframes spin{to{transform:rotate(360deg)}}
 
 
-.mini-stats{list-style:none;padding:0;margin:6px 0 10px;display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;color:var(--muted)}
+.mini-stats{list-style:none;padding:0;margin:6px 0 10px;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;font-size:13px;color:var(--muted)}
 .mini-stats strong{color:var(--ink)}
-.mini-stats li.todo strong{color:var(--brand);font-size:15px}
+.mini-stats li.todo{color:var(--brand)}
+.mini-stats li.todo strong{color:var(--brand)}
 .campaign-card .button{align-self:flex-start;margin-top:auto}
