@@ -21,12 +21,13 @@
   {'label': 'Track reply', 'done': replied, 'href': '/inbox/' ~ candidate.id,
    'hint': 'Open the conversation and click Check for replies.'},
 ] %}
+{% if direct_mode and not campaign.is_controlled_test %}{# The send click records the first introduction. #}{% set steps = steps|rejectattr('label', 'equalto', 'Reason to contact')|list %}{% endif %}
 {% set ns = namespace(current=none) %}
-{% for step in steps %}{% if ns.current is none and not (step.done or (sent and loop.index < 7)) %}{% set ns.current = loop.index0 %}{% endif %}{% endfor %}
+{% for step in steps %}{% if ns.current is none and not (step.done or (sent and not loop.last)) %}{% set ns.current = loop.index0 %}{% endif %}{% endfor %}
 <nav class="progress" aria-label="Outreach progress">
   <ol>
   {% for step in steps %}
-    {% set is_done = step.done or (sent and loop.index < 7) %}
+    {% set is_done = step.done or (sent and not loop.last) %}
     <li class="{{ 'done' if is_done else ('current' if loop.index0 == ns.current else '') }}"{% if loop.index0 == ns.current %} aria-current="step"{% endif %}>
       <span class="step-dot" aria-hidden="true">{{ '✓' if is_done else loop.index }}</span>
       <span class="step-label">{{ step.label }}<span class="sr-only">{{ ' (done)' if is_done else (' (current step)' if loop.index0 == ns.current else '') }}</span></span>

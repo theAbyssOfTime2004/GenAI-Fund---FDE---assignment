@@ -26,13 +26,13 @@
   <form method="post" action="/campaigns/{{ campaign.id }}/discover"><input type="hidden" name="csrf" value="{{ csrf }}">
     {% if approvals.x_reads %}<p class="approved-note">✓ Covered by your session approval for X API reads ({{ approvals.x_reads }} min left).</p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_paid" value="yes" required><span>OK to use X credits for this search.</span></label>{% endif %}
     {% if llm_configured %}{% if approvals.ai_share %}<p class="approved-note">✓ AI sorting is covered by your session approval for AI ({{ approvals.ai_share }} min left).</p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_ai_screen" value="yes" checked><span>Let AI sort the people found (shares their public profile and posts with the AI provider).</span></label>{% endif %}{% endif %}
-    <div class="actions"><button class="button{% if not rows %} big{% endif %}" type="submit">{{ 'Find more people' if rows else 'Find people' }} ↗</button><span class="help">Takes up to a minute.</span></div>
+    <div class="actions"><button class="button{% if not rows %} big{% endif %}" type="submit" data-busy="Searching X and sorting people…">{{ 'Find more people' if rows else 'Find people' }} ↗</button><span class="help">Takes up to a minute.</span></div>
   </form>
   {% if llm_configured %}
   <form method="post" action="/campaigns/{{ campaign.id }}/suggest-searches" class="notice" style="margin-top:14px">
     <input type="hidden" name="csrf" value="{{ csrf }}">{% if not approvals.ai_share %}<input type="hidden" name="confirm_ai" value="yes">{% endif %}
     <p><strong>Not finding the right people?</strong> AI can write 2 to 4 different searches from “Who”, “Goal”{% if rows %} and the people you chose or skipped{% endif %}. You review them before anything runs.</p>
-    <div class="actions" style="margin-top:6px"><button class="button secondary" type="submit">✦ Suggest searches with AI</button><span class="help">Shares that public text with the AI provider. No X cost. Takes up to a minute.</span></div>
+    <div class="actions" style="margin-top:6px"><button class="button secondary" type="submit" data-busy="AI is writing searches…">✦ Suggest searches with AI</button><span class="help">Shares that public text with the AI provider. No X cost. Takes up to a minute.</span></div>
   </form>
   {% endif %}
   {% if runs %}<div class="notice {% if runs[0].status in ['failed', 'interrupted'] %}error{% endif %}" role="status"><strong>Latest run: {{ runs[0].status|label }}</strong><br>{{ runs[0].summary or 'Still running. Refresh this page in a moment.' }}</div>{% endif %}
@@ -69,7 +69,7 @@
     {% endfor %}
     {% if approvals.x_reads %}<p class="approved-note">✓ Covered by your session approval for X API reads ({{ approvals.x_reads }} min left).</p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_paid" value="yes" required><span>OK to use X credits for the ticked searches (about ${{ '%.2f'|format(0.15 * ideas.ideas|length) }} if all run).</span></label>{% endif %}
     {% if approvals.ai_share %}<p class="approved-note">✓ AI sorting is covered by your session approval for AI.</p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_ai_screen" value="yes" checked><span>Let AI sort the new people found (shares their public profile and posts with the AI provider).</span></label>{% endif %}
-    <div class="actions"><button class="button" type="submit">Run selected searches ↗</button><span class="help">People found by more than one search are a stronger sign of fit.</span></div>
+    <div class="actions"><button class="button" type="submit" data-busy="Running searches and sorting people…">Run selected searches ↗</button><span class="help">People found by more than one search are a stronger sign of fit.</span></div>
   </form>
 </section>
 {% endif %}
@@ -80,7 +80,7 @@
 {% endif %}
 <div class="section-heading"><h2>{{ 'People' if campaign.is_controlled_test else 'Step 2 · Choose who to contact' }}</h2>
   <div class="actions" style="margin:0"><span class="help">{{ ('AI screen · ' ~ llm_model) if llm_configured else 'AI screening not configured' }} · Human review required</span>
-  {% if rows and not campaign.is_controlled_test and not campaign.archived_at and llm_configured %}<form method="post" action="/campaigns/{{ campaign.id }}/rescreen"><input type="hidden" name="csrf" value="{{ csrf }}">{% if not approvals.ai_share %}<input type="hidden" name="confirm_ai" value="yes">{% endif %}<button class="button ghost" type="submit" title="Shares public profiles and posts with the AI provider. No X cost.">↻ Sort again with AI (shares public profiles)</button></form>{% endif %}</div>
+  {% if rows and not campaign.is_controlled_test and not campaign.archived_at and llm_configured %}<form method="post" action="/campaigns/{{ campaign.id }}/rescreen"><input type="hidden" name="csrf" value="{{ csrf }}">{% if not approvals.ai_share %}<input type="hidden" name="confirm_ai" value="yes">{% endif %}<button class="button ghost" type="submit" data-busy="AI is sorting people…" title="Shares public profiles and posts with the AI provider. No X cost.">↻ Sort again with AI (shares public profiles)</button></form>{% endif %}</div>
 </div>
 {% if request.query_params.get('rescreened') is not none %}<div class="notice {% if request.query_params.get('screen_error') %}warn{% else %}ok{% endif %}" role="status">{% if request.query_params.get('screen_error') %}AI screened {{ request.query_params.get('rescreened') }}/{{ request.query_params.get('total') }} saved accounts; the rest kept their earlier label (0 X API calls).{% else %}Screened {{ request.query_params.get('rescreened') }}/{{ request.query_params.get('total') }} saved accounts with AI using stored evidence (0 X API calls).{% endif %}</div>{% endif %}
 

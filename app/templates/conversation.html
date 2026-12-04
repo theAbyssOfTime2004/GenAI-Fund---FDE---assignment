@@ -15,11 +15,13 @@
       <label for="history-source">History source</label><select id="history-source" name="source"><option value="chat" {% if default_source != "dm" %}selected{% endif %}>Chat API (recommended for replies)</option><option value="dm" {% if default_source == "dm" %}selected{% endif %}>Direct Messages API</option></select>
       <p class="help">Replies after someone accepts a message request usually appear in Chat history. Switch source with “Check for replies”, not “Load older”.</p>
     </details>
-    <div class="actions"><button class="button" name="mode" value="latest">↻ Check for replies</button>{% if conversation and conversation.next_token %}<button class="button secondary" name="mode" value="continue">Load older messages</button>{% endif %}</div>
+    <div class="actions"><button class="button" name="mode" value="latest" data-busy="Checking X…">↻ Check for replies</button>{% if conversation and conversation.next_token %}<button class="button secondary" name="mode" value="continue">Load older messages</button>{% endif %}</div>
   </form>
   {% if runs %}<p class="notice {% if runs[0].status in ['failed', 'interrupted', 'needs_attention'] %}error{% endif %}" role="status"><strong>Last check: {{ runs[0].status|label }}</strong> · {{ runs[0].events_added }} new<br><span class="help">{{ runs[0].summary }}</span></p>{% endif %}
 </section>
 <section class="panel"><h2>Contact status</h2><p>{{ (permission.status if permission else 'unknown')|label }}</p>
+  {% if stop_hint %}<div class="notice warn"><p><strong>Their latest reply may be asking you to stop.</strong> Read it below. If they don't want more messages, block them so the app never contacts them again.</p>
+  {% if direct_mode and campaign_links %}<form method="post" action="/campaigns/{{ campaign_links[0].campaign_id }}/candidates/{{ candidate.id }}/permission" onsubmit="return confirm('Block @{{ candidate.username }} for good?\n\nThe app will never message them again, in any campaign.');"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="sender_id" value="{{ chat.sender_id }}"><input type="hidden" name="status" value="opted_out"><input type="hidden" name="evidence" value="The recipient asked to stop in a reply."><button class="button danger" type="submit">They asked to stop</button></form>{% endif %}</div>{% endif %}
   {% for link in campaign_links %}<p><a href="/campaigns/{{ link.campaign_id }}/candidates/{{ candidate.id }}/draft">Open message page (campaign #{{ link.campaign_id }}) →</a></p>{% endfor %}
   <p class="help">If they ask you to stop, record “They asked not to be contacted” on the message page. The app never sends follow ups by itself.</p></section>
 </div>

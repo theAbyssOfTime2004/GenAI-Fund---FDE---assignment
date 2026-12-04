@@ -8,6 +8,7 @@ from sqlalchemy import select
 from app.inbox import as_utc
 from app.models import (Campaign, CampaignCandidate, Candidate, ChatEvent, ContactPermission, ControlledTestSend,
                         ConversationSetup, DiscoveryRun, Draft, GenerationRun, SendAttempt, SyncRun)
+from app.optout import may_ask_to_stop
 
 FAILED_RUN = ('failed', 'interrupted', 'needs_attention')
 
@@ -96,6 +97,12 @@ def attention_items(db, sender_id=None):
                  (row for row in account_rows(ContactPermission) if row.status == 'opted_out')}
     for (event_sender, recipient_id), event in latest_message.items():
         if event.author_id == recipient_id and (event_sender, recipient_id) not in opted_out:
+            if may_ask_to_stop(event.body):
+                # The text itself is never shown here; only a hint to go and read it.
+                blocked.append({'title': f'{handle(recipient_id)} may be asking you to stop',
+                    'detail': 'Read their reply. If they want no more messages, click “They asked to stop”.',
+                    'href': '/inbox/' + recipient_id})
+                continue
             replies.append({'title': f'{handle(recipient_id)} replied',
                 'detail': 'Their latest message has no answer from you yet. Replies are never sent automatically.',
                 'href': '/inbox/' + recipient_id})

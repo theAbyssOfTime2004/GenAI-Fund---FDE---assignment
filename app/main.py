@@ -19,6 +19,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from app.auth import authenticate, change_password, create_user, user_count
 from app.config import ROOT, load_settings
 from app.direct import ConnectedSessions
+from app.optout import may_ask_to_stop
 from app.controlled_test import create_controlled_campaign, normalize_test_form
 from app.attention import attention_items
 from app.chat import ChatError, ChatSessions, XChatBackend
@@ -535,7 +536,12 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
                 tracking = tracking_status(db, sender, recipient_id)
                 permission = db.get(ContactPermission, (sender, recipient_id))
             links = db.scalars(select(CampaignCandidate).where(CampaignCandidate.candidate_id == recipient_id)).all()
-        return render(request, 'conversation.html', {'chat': chat, 'candidate': candidate,
+        # Hint only: the newest readable message is theirs and may ask to stop.
+        latest = next((event for event in events if (event.verified or event.api_authenticated)
+                       and event.event_type == 'Message'), None)
+        stop_hint = bool(latest and latest.author_id == recipient_id and may_ask_to_stop(latest.body)
+                         and not (permission and permission.status == 'opted_out'))
+        return render(request, 'conversation.html', {'chat': chat, 'candidate': candidate, 'stop_hint': stop_hint,
             'conversation': conversation, 'events': events, 'runs': runs, 'tracking': tracking,
             'permission': permission, 'campaign_links': links,
             # A DM request can become a Chat conversation after acceptance.
@@ -993,6 +999,9 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         try:
             draft_id = int(str(form.get('draft_id', '0')))
             from starlette.concurrency import run_in_threadpool
+            if direct_mode:
+                # The send click is the decision: record the basis automatically unless one exists.
+                await run_in_threadpool(auto_basis, request, campaign_id, candidate_id, str(form.get('sender_id', '')))
             with campaign_operation(campaign_id):
                 await run_in_threadpool(send_approved, sessions, settings, chat_manager, chat_owner(request),
                     campaign_id, candidate_id, draft_id, str(form.get('body_digest', '')), str(form.get('sender_id', '')),
@@ -1007,6 +1016,29 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         except Exception:
             raise HTTPException(503, 'Sending could not finish. Inspect send history and X before continuing; do not resend an unknown attempt.') from None
         return RedirectResponse(f'/campaigns/{campaign_id}/candidates/{candidate_id}/draft', status_code=303)
+
+    def auto_basis(request, campaign_id, candidate_id, sender_id):
+        """First introduction (or own test account) recorded at send time, with the evidence used."""
+        with sessions() as db:
+            permission = db.get(ContactPermission, (sender_id, candidate_id))
+            if permission is not None and permission.status != 'unknown':
+                return  # an existing choice stands, including blocks
+            campaign = db.get(Campaign, campaign_id)
+            link = db.get(CampaignCandidate, (campaign_id, candidate_id))
+            if not campaign or not link:
+                return
+            user = getattr(request.state, 'user', None)
+            who = f' by {user.username}' if user else ''
+            if campaign.is_controlled_test:
+                status, note = 'consented', 'Own test account: ' + (campaign.test_attestation or '')[:1400]
+            else:
+                status = 'first_outreach'
+                note = (f'First introduction, approved at send time{who}. Campaign: {campaign.name}. '
+                        f'Screening: {link.assessment}. Public evidence reviewed on the message page.')
+        try:
+            save_permission(chat_owner(request), candidate_id, sender_id, status, note[:1500], campaign.is_controlled_test)
+        except (ChatError, SendBlocked) as exc:
+            raise HTTPException(409, str(exc)) from None
 
     @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/generate')
     async def generate_message(request: Request, campaign_id: int, candidate_id: str):

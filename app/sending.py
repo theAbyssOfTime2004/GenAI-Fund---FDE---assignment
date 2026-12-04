@@ -47,8 +47,8 @@ def record_permission(sessions, sender_id, recipient_id, status, evidence, contr
     with sessions.begin() as db:
         db.connection().exec_driver_sql('BEGIN IMMEDIATE')
         permission = db.get(ContactPermission, (sender_id, recipient_id))
-        if permission and permission.status == 'already_contacted' and status != 'already_contacted':
-            raise SendBlocked('Already-contacted recipients cannot receive another first outreach in this prototype.')
+        # 'Already contacted' is the operator's own note, so it can be undone if chosen by mistake.
+        # An opt-out is the recipient's wish: see check_first_outreach_history.
         if status == 'first_outreach':
             check_first_outreach_history(db, sender_id, recipient_id, permission)
         # Preserve an older/imported opt-out even if it predates the event log.

@@ -60,7 +60,8 @@ class FakeHostedX:
                          'dm_event_id': '999'}}
 
 
-class HostedTests(unittest.TestCase):
+class HostedBase(unittest.TestCase):
+    """Setup and helpers only; no tests here, so subclasses don't rerun them."""
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.data = Path(self.temp.name)
@@ -91,6 +92,18 @@ class HostedTests(unittest.TestCase):
             follow_redirects=False)
         self.assertEqual(changed.status_code, 303)
 
+    def connect(self):
+        self.settings.token_path.write_text('{}', encoding='utf-8')
+        self.settings.account_path.write_text(json.dumps(self.x.whoami()), encoding='utf-8')
+
+    def ready_after_login(self):
+        changed = self.client.post('/account/password', data={'csrf': self.csrf('/account/password'),
+            'current': 'Temporary-Pass-123', 'new': 'a long new sentence 42', 'confirm': 'a long new sentence 42'},
+            follow_redirects=False)
+        self.assertEqual(changed.status_code, 303)
+
+
+class HostedTests(HostedBase):
     def test_every_page_needs_login_and_temporary_password_must_change(self):
         first = self.client.get('/', follow_redirects=False)
         self.assertEqual(first.status_code, 303)
@@ -110,12 +123,6 @@ class HostedTests(unittest.TestCase):
         logout = self.client.post('/logout', data={'csrf': self.csrf('/')}, follow_redirects=False)
         self.assertEqual(logout.headers['location'], '/login')
         self.assertEqual(self.client.get('/', follow_redirects=False).status_code, 303)
-
-    def ready_after_login(self):
-        changed = self.client.post('/account/password', data={'csrf': self.csrf('/account/password'),
-            'current': 'Temporary-Pass-123', 'new': 'a long new sentence 42', 'confirm': 'a long new sentence 42'},
-            follow_redirects=False)
-        self.assertEqual(changed.status_code, 303)
 
     def test_repeated_wrong_passwords_lock_the_account(self):
         for _ in range(5):
@@ -146,10 +153,6 @@ class HostedTests(unittest.TestCase):
         self.assertIn('@genaifund_test', self.client.get('/settings?connected=1').text)
         self.client.post('/auth/x/disconnect', data={'csrf': self.csrf('/settings')})
         self.assertIn('Connect X', self.client.get('/settings').text)
-
-    def connect(self):
-        self.settings.token_path.write_text('{}', encoding='utf-8')
-        self.settings.account_path.write_text(json.dumps(self.x.whoami()), encoding='utf-8')
 
     def test_full_flow_sends_one_direct_message_with_the_campaign_closing_line(self):
         self.ready()
@@ -269,3 +272,76 @@ class PagingTests(unittest.TestCase):
                     'source_type': 'topic', 'source_value': 'humanoid'})
                 client.post(path + '/discover', data={'csrf': csrf(path), 'confirm_paid': 'yes'})
             self.assertEqual(x.tokens, [('robotics', None), ('robotics', 'page-2'), ('humanoid', None)])
+
+
+class ContactBasisTests(HostedBase):
+    """Hosted mode: Send records a first introduction; stop and undo stay in the operator's hands."""
+
+    def prepared(self):
+        self.ready()
+        self.connect()
+        path = self.client.post('/campaigns', data={'csrf': self.csrf('/campaigns/new'), 'name': 'Robots',
+            'segment': 'Robotics founders', 'source_type': 'topic', 'source_value': 'robotics'},
+            follow_redirects=False).headers['location']
+        self.client.post(path + '/discover', data={'csrf': self.csrf(path), 'confirm_paid': 'yes'})
+        self.client.post(path + f'/candidates/{RECIPIENT}/review', data={'csrf': self.csrf(path), 'state': 'shortlisted'})
+        draft_url = f'{path}/candidates/{RECIPIENT}/draft'
+        self.client.post(draft_url, data={'csrf': self.csrf(draft_url), 'action': 'save', 'draft_id': '0',
+                                          'generation_id': '0', 'body': 'Hi, I saw your robot hand post.'})
+        draft_id = re.search(r'name="draft_id" value="(\d+)"', self.client.get(draft_url).text).group(1)
+        self.client.post(draft_url, data={'csrf': self.csrf(draft_url), 'action': 'approved', 'draft_id': draft_id})
+        return path, draft_url
+
+    def send_form(self, draft_url):
+        page = self.client.get(draft_url).text
+        part = page.split('/send"')[1]
+        return {key: re.search(rf'name="{key}" value="([^"]*)"', part).group(1)
+                for key in ('csrf', 'sender_id', 'draft_id', 'body_digest', 'confirm_send', 'delivery_route',
+                            'allow_unencrypted')} | {'confirm_paid': 'yes'}
+
+    def mark(self, path, status, evidence='Recorded by the operator in a test.'):
+        draft_url = f'{path}/candidates/{RECIPIENT}/draft'
+        return self.client.post(f'{path}/candidates/{RECIPIENT}/permission', data={'csrf': self.csrf(draft_url),
+            'sender_id': SENDER, 'status': status, 'evidence': evidence})
+
+    def test_send_records_a_first_introduction_without_a_separate_step(self):
+        from app.models import ContactPermission
+        path, draft_url = self.prepared()
+        self.assertIn('Sending records this as a', self.client.get(draft_url).text)
+        sent = self.client.post(f'{path}/candidates/{RECIPIENT}/send', data=self.send_form(draft_url))
+        self.assertEqual(sent.status_code, 200)
+        self.assertEqual(len(self.x.sent), 1)
+        with self.client.app.state.sessions() as db:
+            permission = db.get(ContactPermission, (SENDER, RECIPIENT))
+            self.assertEqual(permission.status, 'first_outreach')
+            self.assertIn('approved at send time by kai', permission.evidence)
+
+    def test_opt_out_blocks_sending_and_is_not_overwritten(self):
+        path, draft_url = self.prepared()
+        form = self.send_form(draft_url)
+        self.mark(path, 'opted_out')
+        self.assertIn('They asked not to be contacted', self.client.get(draft_url).text)
+        self.assertNotIn('Send to @robot_builder', self.client.get(draft_url).text)
+        refused = self.client.post(f'{path}/candidates/{RECIPIENT}/send', data=form | {'csrf': self.csrf(draft_url)})
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(self.x.sent, [])
+
+    def test_already_contacted_can_be_undone_then_sent(self):
+        path, draft_url = self.prepared()
+        self.mark(path, 'already_contacted')
+        self.assertIn('Undo: not contacted yet', self.client.get(draft_url).text)
+        undo = self.mark(path, 'unknown', 'Undo: marked as not contacted outside this app.')
+        self.assertEqual(undo.status_code, 200)
+        sent = self.client.post(f'{path}/candidates/{RECIPIENT}/send', data=self.send_form(draft_url))
+        self.assertEqual(sent.status_code, 200)
+        self.assertEqual(len(self.x.sent), 1)
+
+
+class StopHintTests(unittest.TestCase):
+    def test_common_stop_replies_are_spotted(self):
+        from app.optout import may_ask_to_stop
+        for text in ('Please stop messaging me', 'not interested, thanks', 'Unsubscribe', 'đừng nhắn tin nữa',
+                     'Mình không quan tâm'):
+            self.assertTrue(may_ask_to_stop(text), text)
+        for text in ('Sounds great, happy to chat!', 'Yes, send me the details', ''):
+            self.assertFalse(may_ask_to_stop(text), text)
