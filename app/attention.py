@@ -133,7 +133,7 @@ def attention_items(db, sender_id=None):
                     'href': draft_href(draft.campaign_id, draft.candidate_id, '#send')})
             else:
                 upcoming.append({'title': f'Approved message ready for {who}',
-                    'detail': f'Revision {draft.revision} in “{campaign.name}”. Record a contact basis and send when ready.',
+                    'detail': f'Version {draft.revision} in “{campaign.name}” is approved. Open it and send when ready.',
                     'href': draft_href(draft.campaign_id, draft.candidate_id, '#send')})
 
     return {'blocked': blocked, 'replies': replies, 'reply_count': len(replies),

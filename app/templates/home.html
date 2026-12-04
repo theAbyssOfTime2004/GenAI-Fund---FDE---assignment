@@ -21,9 +21,7 @@
     {% endfor %}
     </ol>{% endset %}
   {% if next_step %}
-  <section class="panel" aria-labelledby="start-title"><h2 id="start-title">Getting started</h2>{{ checklist }}</section>
-  {% else %}
-  <details class="panel setup-done"><summary><span class="tag good">✓ Setup complete</span> X is connected and your first message is sent.</summary>{{ checklist }}</details>
+  <section class="panel" aria-labelledby="start-title"><h2 id="start-title">Getting started</h2><p class="help" style="margin-top:-4px">First-time setup for the whole app. Each campaign shows its own progress below.</p>{{ checklist }}</section>
   {% endif %}
   {% include "attention.html" %}
 </div>
@@ -33,7 +31,28 @@
 <div class="section-heading"><h2>Your campaigns</h2><span class="muted">{{ campaigns|length }} active · {{ candidate_count }} people found</span></div>
 {% if campaigns %}
 <div class="campaign-grid">{% for campaign in campaigns %}
-  <a class="campaign-card" href="/campaigns/{{ campaign.id }}"><span><span class="tag{% if campaign.is_controlled_test %} grey{% endif %}">{{ 'Test with my accounts' if campaign.is_controlled_test else ('Topic search' if campaign.source_type == 'topic' else 'Seed accounts') }}</span></span><h3>{{ campaign.name }}</h3><p>{{ campaign.goal or campaign.segment }}</p><div class="card-bottom"><span>{{ people_per_campaign.get(campaign.id, 0) }} people</span><span>Open →</span></div></a>
+  {% set p = progress.get(campaign.id) %}
+  <div class="campaign-card">
+    <span><span class="tag{% if campaign.is_controlled_test %} grey{% endif %}">{{ 'Test with my accounts' if campaign.is_controlled_test else ('Topic search' if campaign.source_type == 'topic' else 'Seed accounts') }}</span></span>
+    <h3><a href="/campaigns/{{ campaign.id }}" style="color:inherit;text-decoration:none">{{ campaign.name }}</a></h3>
+    <p>{{ campaign.goal or campaign.segment }}</p>
+    {% if campaign.is_controlled_test %}
+      <ul class="mini-stats"><li><strong>{{ p.sent if p else 0 }}</strong> test sent</li></ul>
+      <a class="button secondary" href="/campaigns/{{ campaign.id }}/candidates/{{ campaign.test_recipient_id }}/draft">{{ 'Send another test' if p and p.sent else 'Send a test' }} →</a>
+    {% elif not p %}
+      <ul class="mini-stats"><li>No people yet</li></ul>
+      <a class="button" href="/campaigns/{{ campaign.id }}">Find people →</a>
+    {% else %}
+      <ul class="mini-stats">
+        <li><strong>{{ p.people }}</strong> found</li>
+        <li{% if p.unreviewed %} class="todo"{% endif %}><strong>{{ p.unreviewed }}</strong> to review</li>
+        <li><strong>{{ p.shortlisted }}</strong> to contact</li>
+        <li{% if p.to_approve or p.to_send %} class="todo"{% endif %}><strong>{{ p.to_approve + p.to_send }}</strong> waiting</li>
+        <li><strong>{{ p.sent }}</strong> sent</li>
+      </ul>
+      <a class="button{% if p.next[0] == 'Find more people' %} secondary{% endif %}{% if p.check %} danger{% endif %}" href="{{ p.next[1] }}">{{ p.next[0] }} →</a>
+    {% endif %}
+  </div>
 {% endfor %}</div>
 {% else %}
 <section class="empty"><div class="empty-icon">✦</div><h2>No campaigns yet</h2><p>A campaign is one group of people you want to reach, for example “Robotics founders in Southeast Asia”.</p><a class="button" href="/campaigns/new">Create your first campaign</a></section>

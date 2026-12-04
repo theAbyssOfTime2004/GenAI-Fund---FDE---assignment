@@ -166,7 +166,9 @@ class HostedTests(HostedBase):
             'source_value': 'robotics'}, follow_redirects=False)
         path = created.headers['location']
         self.client.post(path + '/discover', data={'csrf': self.csrf(path), 'confirm_paid': 'yes'})
+        self.assertIn('Review 1 person →', self.client.get('/').text)
         self.client.post(path + f'/candidates/{RECIPIENT}/review', data={'csrf': self.csrf(path), 'state': 'shortlisted'})
+        self.assertIn('Write 1 message →', self.client.get('/').text)
         draft_url = f'{path}/candidates/{RECIPIENT}/draft'
         body = 'Hi @robot_builder, I saw your robot hand post.\n\nWould you like an invite to our Build Week?'
         self.client.post(draft_url, data={'csrf': self.csrf(draft_url), 'action': 'save', 'body': body,
@@ -190,8 +192,9 @@ class HostedTests(HostedBase):
         self.assertEqual(len(self.x.sent), 1)
         self.assertEqual(self.x.sent[0][2], body)
         home = self.client.get('/').text
-        self.assertIn('Setup complete', home)  # the finished checklist collapses
-        self.assertNotIn('Next step', home)
+        self.assertNotIn('Getting started', home)  # first-time setup is done, so it is hidden
+        self.assertIn('<strong>1</strong> sent', home)  # the campaign card shows its own progress
+        self.assertIn('Find more people →', home)
         self.assertIn('encrypted', self.x.sent[0][3])
         again = self.client.post(f'{path}/candidates/{RECIPIENT}/send', data=form | {'confirm_paid': 'yes'})
         self.assertEqual(again.status_code, 409)

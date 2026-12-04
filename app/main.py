@@ -387,6 +387,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             sent = db.scalar(select(func.count()).select_from(SendAttempt).where(SendAttempt.status == 'accepted')) or 0
             per_campaign = dict(db.execute(select(CampaignCandidate.campaign_id, func.count())
                                            .group_by(CampaignCandidate.campaign_id)).all())
+            progress = campaign_progress(db)
         active = [campaign for campaign in campaigns if not campaign.archived_at]
         archived = sorted((campaign for campaign in campaigns if campaign.archived_at),
                           key=lambda campaign: campaign.archived_at, reverse=True)
@@ -409,7 +410,60 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         next_step = next((step for step in steps if not step['done']), None)
         return render(request, 'home.html', {'campaigns': active, 'archived': archived, 'candidate_count': count,
             'attention': attention, 'chat': chat, 'steps': steps, 'next_step': next_step,
-            'people_per_campaign': per_campaign, 'token_saved': settings.token_path.is_file()})
+            'people_per_campaign': per_campaign, 'progress': progress,
+            'token_saved': settings.token_path.is_file()})
+
+    def campaign_progress(db):
+        """Per campaign: counts at each step and the one next action, from local records only."""
+        stats = {}
+
+        def bucket(campaign_id):
+            return stats.setdefault(campaign_id, {'people': 0, 'unreviewed': 0, 'shortlisted': 0, 'no_message': 0,
+                                                  'to_approve': 0, 'to_send': 0, 'sent': 0, 'check': 0})
+        links = db.scalars(select(CampaignCandidate)).all()
+        drafts = {(d.campaign_id, d.candidate_id): d for d in db.scalars(select(Draft).where(Draft.status != 'superseded'))}
+        sent_draft_ids, check_draft_ids = set(), set()
+        for model in (SendAttempt, ControlledTestSend):
+            for attempt in db.scalars(select(model)):
+                (sent_draft_ids if attempt.status == 'accepted' else check_draft_ids
+                 if attempt.status in ('unknown',) else set()).add(attempt.draft_id)
+        sent_recipients = {a.recipient_id for a in db.scalars(select(SendAttempt).where(SendAttempt.status == 'accepted'))}
+        for link in links:
+            row = bucket(link.campaign_id)
+            row['people'] += 1
+            if link.review_state == 'unreviewed':
+                row['unreviewed'] += 1
+            if link.review_state != 'shortlisted':
+                continue
+            row['shortlisted'] += 1
+            draft = drafts.get((link.campaign_id, link.candidate_id))
+            if draft and draft.id in sent_draft_ids:
+                row['sent'] += 1
+            elif draft and draft.id in check_draft_ids:
+                row['check'] += 1
+            elif link.candidate_id in sent_recipients and not draft:
+                row['sent'] += 1
+            elif draft is None:
+                row['no_message'] += 1
+            elif draft.status == 'draft':
+                row['to_approve'] += 1
+            elif draft.status == 'approved':
+                row['to_send'] += 1
+        for campaign_id, row in stats.items():
+            base = f'/campaigns/{campaign_id}'
+            if row['check']:
+                row['next'] = (f"Check {row['check']} unconfirmed send{'s' if row['check'] > 1 else ''}", base + '?state=shortlisted')
+            elif row['unreviewed']:
+                row['next'] = (f"Review {row['unreviewed']} {'person' if row['unreviewed'] == 1 else 'people'}", base + '?state=unreviewed')
+            elif row['to_send']:
+                row['next'] = (f"Send {row['to_send']} approved message{'s' if row['to_send'] > 1 else ''}", base + '?state=shortlisted')
+            elif row['to_approve']:
+                row['next'] = (f"Approve {row['to_approve']} message{'s' if row['to_approve'] > 1 else ''}", base + '?state=shortlisted')
+            elif row['no_message']:
+                row['next'] = (f"Write {row['no_message']} message{'s' if row['no_message'] > 1 else ''}", base + '?state=shortlisted')
+            else:
+                row['next'] = ('Find more people', base + '?edit=1#find')
+        return stats
 
     @app.post('/approvals')
     async def grant_approval(request: Request):
