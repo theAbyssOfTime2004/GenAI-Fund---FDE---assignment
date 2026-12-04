@@ -30,6 +30,9 @@ class Campaign(Base):
     # What the campaign wants from these people, and the closing line added to every message.
     goal: Mapped[str] = mapped_column(Text, default='')
     call_to_action: Mapped[str] = mapped_column(Text, default='')
+    # Topic search: X's next page token, valid only for the query it was issued for.
+    discovery_cursor: Mapped[str | None] = mapped_column(Text, nullable=True)
+    discovery_cursor_query: Mapped[str] = mapped_column(Text, default='')
 
 
 class User(Base):

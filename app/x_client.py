@@ -122,12 +122,32 @@ class XClient:
             raise XApiError('X app credentials are missing. Set X_CLIENT_ID and X_CLIENT_SECRET.')
         try:
             with httpx.Client(timeout=25, transport=self.transport, follow_redirects=False) as client:
-                tokens = self._decode(client.post('https://api.x.com/2/oauth2/token',
+                response = client.post('https://api.x.com/2/oauth2/token',
                     auth=(self.settings.client_id, self.settings.client_secret),
                     data={'grant_type': 'authorization_code', 'code': code,
-                          'redirect_uri': self.settings.redirect_uri, 'code_verifier': verifier}))
+                          'redirect_uri': self.settings.redirect_uri, 'code_verifier': verifier})
         except httpx.RequestError:
             raise XApiError('Could not reach X to finish connecting. Try Connect X again.') from None
+        if response.status_code >= 400:
+            # OAuth error codes (not secrets) say what to fix; never show the raw body.
+            try:
+                body = response.json()
+            except ValueError:
+                body = {}
+            error = str(body.get('error', '')) if isinstance(body, dict) else ''
+            error = error if re.fullmatch(r'[a-z_]{1,40}', error) else ''
+            advice = {
+                'invalid_client': 'X rejected the app keys. Check X_CLIENT_ID and X_CLIENT_SECRET (OAuth 2.0 keys, '
+                                  'not the API key), and that the app type is "Web App" (confidential client).',
+                'unauthorized_client': 'X rejected the app keys. Check X_CLIENT_ID and X_CLIENT_SECRET and the app type.',
+                'invalid_request': 'X did not accept the sign in code. Check that the callback URL registered in the X '
+                                   f'developer portal is exactly {self.settings.redirect_uri}, then click Connect X again.',
+                'invalid_grant': 'The sign in code expired or was already used. Click Connect X again.',
+            }.get(error, 'X did not accept the connection. Click Connect X again; if it repeats, check the app keys '
+                         'and callback URL in the X developer portal.')
+            raise XApiError(f'{advice} (HTTP {response.status_code}{", " + error if error else ""})',
+                            response.status_code)
+        tokens = self._decode(response)
         if not tokens.get('access_token'):
             raise XApiError('X did not return an access token. Try Connect X again.')
         self.save_tokens(tokens)
@@ -206,12 +226,18 @@ class XClient:
         except httpx.RequestError:
             raise XApiError('Chat write timed out or connection failed. Result is unknown; inspect X before any further action.') from None
 
-    def discover(self, source_type, source_value):
+    def discover(self, source_type, source_value, next_token=None):
+        """Topic: one page of up to 10 posts, most relevant first. Returns (users, posts, next_token)."""
         if source_type == 'topic':
-            response = self.get('tweets/search/recent', {
-                'query': source_value, 'max_results': 10, 'expansions': 'author_id',
-                'tweet.fields': 'created_at,author_id', 'user.fields': 'description'})
-            return response.get('includes', {}).get('users', []), response.get('data', [])
+            params = {'query': source_value, 'max_results': 10, 'sort_order': 'relevancy',
+                      'expansions': 'author_id', 'tweet.fields': 'created_at,author_id',
+                      'user.fields': 'description'}
+            if next_token:
+                params['next_token'] = next_token
+            response = self.get('tweets/search/recent', params)
+            token = response.get('meta', {}).get('next_token')
+            token = token if isinstance(token, str) and 0 < len(token) <= 512 else None
+            return response.get('includes', {}).get('users', []), response.get('data', []), token
         handles = source_value.split()
         response = self.get('users/by', {'usernames': ','.join(handles), 'user.fields': 'description'})
         users = response.get('data', [])
@@ -220,7 +246,7 @@ class XClient:
             response = self.get(f"users/{user['id']}/tweets", {
                 'max_results': 5, 'exclude': 'retweets,replies', 'tweet.fields': 'created_at,author_id'})
             posts.extend(response.get('data', []))
-        return users, posts
+        return users, posts, None
 
     def lookup_test_account(self, handle):
         return self.get('users/by/username/' + handle, {'user.fields': 'description'}, {'users.read'}).get('data', {})

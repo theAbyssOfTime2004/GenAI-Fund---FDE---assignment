@@ -115,10 +115,11 @@ class XClientTests(unittest.TestCase):
                     return httpx.Response(200, json={'access_token': 'new', 'refresh_token': 'rotated', 'expires_in': 7200})
                 self.assertEqual(request.headers['Authorization'], 'Bearer new')
                 self.assertEqual(request.url.params['max_results'], '10')
+                self.assertEqual(request.url.params['sort_order'], 'relevancy')
                 return httpx.Response(200, json={'data': [], 'meta': {'result_count': 0}})
 
             client = XClient(settings, httpx.MockTransport(handler))
-            self.assertEqual(client.discover('topic', 'robotics'), ([], []))
+            self.assertEqual(client.discover('topic', 'robotics'), ([], [], None))
             self.assertEqual(len(seen), 2)
             stored = json.loads(settings.token_path.read_text(encoding='utf-8'))
             self.assertEqual(stored['refresh_token'], 'rotated')

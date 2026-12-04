@@ -26,10 +26,12 @@
 <label>5. Where should the app look?</label>
 <label class="choice"><input type="radio" name="source_type" value="topic" {% if values.get('source_type') != 'seeds' %}checked{% endif %}><span>Search a topic on X<small>Finds recent posts about the topic and their authors.</small></span></label>
 <label class="choice"><input type="radio" name="source_type" value="seeds" {% if values.get('source_type') == 'seeds' %}checked{% endif %}><span>Specific accounts<small>Up to 3 X handles you already know.</small></span></label>
-<label for="source_value">Search words or handles</label>
-<textarea id="source_value" name="source_value" required maxlength="512" placeholder='(robotics OR "embodied AI") -is:retweet -is:reply'>{{ values.get('source_value', '') }}</textarea>
-<details class="more"><summary>Search tips</summary><p class="help">Use OR between words, quotes for exact phrases, and <code>-is:retweet -is:reply</code> to skip retweets and replies. Example: <code>(robotics OR "embodied AI") (Vietnam OR Singapore) -is:retweet</code>. For accounts, enter up to 3 handles like <code>@alice @bob</code>.</p></details>
+{% include "query_builder.html" %}
+<label for="source_value" id="source-label">Search query sent to X</label>
+<textarea id="source_value" name="source_value" required maxlength="512" placeholder='(robotics OR "embodied AI") -is:retweet'>{{ values.get('source_value', '') }}</textarea>
+<p class="help"><span id="query-length"></span> · You can edit it directly. <code>OR</code> means either word, quotes mean an exact phrase, <code>-word</code> excludes a word.</p>
 
 <div class="actions"><button class="button big" type="submit">Create campaign →</button><a class="button ghost" href="/">Cancel</a></div>
 </form>
+<script src="{{ url_for('static', path='query.js') }}"></script>
 {% endblock %}

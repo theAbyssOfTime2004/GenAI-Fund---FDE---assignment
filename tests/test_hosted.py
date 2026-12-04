@@ -197,6 +197,21 @@ class HostedTests(unittest.TestCase):
         self.assertIn('closing line', created.text)
 
 
+class TokenExchangeTests(unittest.TestCase):
+    def test_rejected_app_keys_explain_what_to_fix_without_saving_tokens(self):
+        from app.x_client import XApiError, XClient
+        with tempfile.TemporaryDirectory() as temp:
+            settings = Settings(ROOT, Path(temp), 'sqlite://', 'id', 'secret', 'http://127.0.0.1:3000/auth/x/callback')
+            transport = httpx.MockTransport(lambda request: httpx.Response(
+                401, json={'error': 'invalid_client', 'error_description': 'secret detail'}))
+            with self.assertRaises(XApiError) as caught:
+                XClient(settings, transport).exchange_code('code', 'verifier')
+            self.assertIn('X_CLIENT_SECRET', str(caught.exception))
+            self.assertIn('invalid_client', str(caught.exception))
+            self.assertNotIn('secret detail', str(caught.exception))
+            self.assertFalse(settings.token_path.exists())
+
+
 class ProviderTests(unittest.TestCase):
     def test_hosted_provider_gets_max_completion_tokens_only(self):
         seen = []
@@ -221,3 +236,36 @@ class ProviderTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PagingTests(unittest.TestCase):
+    def test_find_more_continues_to_the_next_page_and_a_new_query_starts_over(self):
+        from tests.test_web import FakeX
+
+        class PagedX(FakeX):
+            def __init__(self):
+                super().__init__()
+                self.tokens = []
+
+            def discover(self, source_type, source_value, next_token=None):
+                self.tokens.append((source_value, next_token))
+                users, posts = super().discover(source_type, source_value)
+                return users, posts, ('page-2' if next_token is None else None)
+
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp)
+            settings = Settings(ROOT, data, 'sqlite:///' + (data / 'p.sqlite3').as_posix(), '', '',
+                                'http://127.0.0.1:3000/auth/x/callback')
+            x = PagedX()
+            with TestClient(create_app(settings, x)) as client:
+                def csrf(path):
+                    return re.search(r'name="csrf" value="([^"]+)"', client.get(path).text).group(1)
+                path = client.post('/campaigns', data={'csrf': csrf('/campaigns/new'), 'name': 'R', 'segment': 'Robots',
+                    'source_type': 'topic', 'source_value': 'robotics'}, follow_redirects=False).headers['location']
+                first = client.post(path + '/discover', data={'csrf': csrf(path), 'confirm_paid': 'yes'})
+                self.assertIn('next page', first.text)
+                client.post(path + '/discover', data={'csrf': csrf(path), 'confirm_paid': 'yes'})
+                client.post(path + '/details', data={'csrf': csrf(path), 'segment': 'Robots',
+                    'source_type': 'topic', 'source_value': 'humanoid'})
+                client.post(path + '/discover', data={'csrf': csrf(path), 'confirm_paid': 'yes'})
+            self.assertEqual(x.tokens, [('robotics', None), ('robotics', 'page-2'), ('humanoid', None)])

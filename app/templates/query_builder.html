@@ -1,0 +1,18 @@
+{# Plain-language helper that writes the X search query into #source_value. #}
+<div class="panel" data-query-builder style="background:#fbfcfa;box-shadow:none;margin:12px 0">
+  <p class="help" style="margin-top:0"><strong>Build the search.</strong> X matches exact words in posts from the last 7 days, most relevant first. Pick a starting point or type your own topics.</p>
+  <div class="actions" style="margin-top:0">
+    <button class="button secondary" type="button" data-preset="robotics, humanoid, embodied AI, robot arm">Robotics &amp; embodied AI</button>
+    <button class="button secondary" type="button" data-preset="AI agent, agentic, LLM app, AI startup">AI agents &amp; apps</button>
+    <button class="button secondary" type="button" data-preset="developer tools, AI coding, devtools, open source LLM">AI dev tools</button>
+    <button class="button secondary" type="button" data-preset="LLM inference, GPU, fine-tuning, AI infrastructure">AI infrastructure</button>
+  </div>
+  <label for="qb_topics">Topics <span class="help">(separate with commas)</span></label>
+  <input id="qb_topics" name="qb_topics" placeholder="robotics, humanoid, embodied AI">
+  <label class="checkbox" style="margin-top:12px"><input type="checkbox" name="qb_own" checked><span>Only posts where people talk about their own work<small class="help" style="display:block;font-weight:400">Adds phrases like “we built”, “just shipped”, “we're hiring”. Skips most news pages.</small></span></label>
+  <label for="qb_region">Places <span class="help">(optional, separate with commas)</span></label>
+  <input id="qb_region" name="qb_region" placeholder="Vietnam, Singapore, Indonesia, Southeast Asia">
+  <p class="help">Only finds posts that mention the place. Leave empty to search everywhere.</p>
+  <label for="qb_lang">Language</label>
+  <select id="qb_lang" name="qb_lang"><option value="">Any language</option><option value="en" selected>English</option><option value="vi">Vietnamese</option></select>
+</div>

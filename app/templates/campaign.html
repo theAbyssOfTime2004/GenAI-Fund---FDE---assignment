@@ -17,20 +17,35 @@
 {% if campaign.is_controlled_test %}
 <section class="panel"><h2>Your own test account</h2><p class="muted">This campaign tests sending and replies between accounts you own. It does not judge fit.</p><p>{{ campaign.test_attestation }}</p></section>
 {% elif not campaign.archived_at %}
-<{{ 'details' if rows else 'section' }} class="panel" id="find">
+<{{ 'details' if rows else 'section' }} class="panel" id="find"{% if rows and request.query_params.get('edit') %} open{% endif %}>
   {% if rows %}<summary>⌕ Find more people or edit this campaign</summary>{% endif %}
   <div class="topline" style="margin:{{ '12px 0 0' if rows else '0' }}"><div><h2>{{ 'Find more people' if rows else 'Step 1 · Find people' }}</h2>
   <p class="help">{% if campaign.source_type == 'topic' %}Reads one page of up to 10 recent posts and their authors (about $0.15 on X).{% else %}Reads up to 3 accounts and 5 posts each.{% endif %} No messages are sent.</p></div></div>
-  <p class="break"><code>{{ campaign.source_value }}</code></p>
+  <p class="break"><code>{{ campaign.source_value }}</code> <a class="help" href="?edit=1#find">Edit search</a></p>
+  {% if campaign.discovery_cursor and campaign.discovery_cursor_query == campaign.source_value %}<p class="help">Next click fetches the <strong>next page</strong> of results, so you get new people.</p>{% endif %}
   <form method="post" action="/campaigns/{{ campaign.id }}/discover"><input type="hidden" name="csrf" value="{{ csrf }}">
     {% if approvals.x_reads %}<p class="approved-note">✓ Covered by your session approval for X API reads ({{ approvals.x_reads }} min left).</p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_paid" value="yes" required><span>OK to use X credits for this search.</span></label>{% endif %}
     {% if llm_configured %}{% if approvals.ai_share %}<p class="approved-note">✓ AI sorting is covered by your session approval for AI ({{ approvals.ai_share }} min left).</p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_ai_screen" value="yes" checked><span>Let AI sort the people found (shares their public profile and posts with the AI provider).</span></label>{% endif %}{% endif %}
     <div class="actions"><button class="button{% if not rows %} big{% endif %}" type="submit">{{ 'Find more people' if rows else 'Find people' }} ↗</button><span class="help">Takes up to a minute.</span></div>
   </form>
+  {% if llm_configured %}
+  <form method="post" action="/campaigns/{{ campaign.id }}/suggest-searches" class="notice" style="margin-top:14px">
+    <input type="hidden" name="csrf" value="{{ csrf }}">{% if not approvals.ai_share %}<input type="hidden" name="confirm_ai" value="yes">{% endif %}
+    <p><strong>Not finding the right people?</strong> AI can write 2 to 4 different searches from “Who”, “Goal”{% if rows %} and the people you chose or skipped{% endif %}. You review them before anything runs.</p>
+    <div class="actions" style="margin-top:6px"><button class="button secondary" type="submit">✦ Suggest searches with AI</button><span class="help">Shares that public text with the AI provider. No X cost. Takes up to a minute.</span></div>
+  </form>
+  {% endif %}
   {% if runs %}<div class="notice {% if runs[0].status in ['failed', 'interrupted'] %}error{% endif %}" role="status"><strong>Latest run: {{ runs[0].status|label }}</strong><br>{{ runs[0].summary or 'Still running. Refresh this page in a moment.' }}</div>{% endif %}
   {% with scopes=['x_reads', 'ai_share'] if llm_configured else ['x_reads'] %}{% include "approvals_bar.html" %}{% endwith %}
-  <details class="more"><summary>Edit who, goal and closing line</summary>
+  <details class="more"{% if request.query_params.get('edit') %} open{% endif %}><summary>Edit the search, who, goal and closing line</summary>
     <form method="post" action="/campaigns/{{ campaign.id }}/details"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <label>Where should the app look?</label>
+      <label class="choice"><input type="radio" name="source_type" value="topic" {% if campaign.source_type != 'seeds' %}checked{% endif %}><span>Search a topic on X</span></label>
+      <label class="choice"><input type="radio" name="source_type" value="seeds" {% if campaign.source_type == 'seeds' %}checked{% endif %}><span>Specific accounts (up to 3)</span></label>
+      {% include "query_builder.html" %}
+      <label for="source_value" id="source-label">Search query sent to X</label>
+      <textarea id="source_value" name="source_value" maxlength="512" required>{{ campaign.source_value }}</textarea>
+      <p class="help"><span id="query-length"></span> · A new search starts again from the most relevant results.</p>
       <label for="segment">Who do you want to reach?</label><textarea id="segment" name="segment" maxlength="1500" required>{{ campaign.segment }}</textarea>
       <label for="goal">What do you want from them?</label><textarea id="goal" name="goal" maxlength="500">{{ campaign.goal }}</textarea>
       <label for="call_to_action">Closing line of every message</label><input id="call_to_action" name="call_to_action" maxlength="300" placeholder="{{ default_invitation }}" value="{{ campaign.call_to_action }}">
@@ -41,6 +56,28 @@
 </{{ 'details' if rows else 'section' }}>
 {% endif %}
 
+{% if ideas and not campaign.archived_at %}
+<section class="panel" id="ideas">
+  <h2>✦ Search ideas from AI</h2>
+  <p class="help">Based on “Who”, “Goal”{% if ideas.used_examples %} and {{ ideas.used_examples }} {{ 'person' if ideas.used_examples == 1 else 'people' }} you chose or skipped{% endif %}. Edit any search, untick the ones you don't want, then run. Each search reads up to 10 posts and their authors (about $0.15 each).</p>
+  <form method="post" action="/campaigns/{{ campaign.id }}/discover-many"><input type="hidden" name="csrf" value="{{ csrf }}">
+    {% for idea in ideas.ideas %}
+    <div class="choice" style="display:block;cursor:default">
+      <label class="checkbox" style="background:none;padding:0;margin:0"><input type="checkbox" name="use_{{ loop.index }}" value="yes" checked><span><strong>Search {{ loop.index }}</strong>{% if idea.purpose %} · {{ idea.purpose }}{% endif %}</span></label>
+      <textarea name="query_{{ loop.index }}" maxlength="512" rows="4" style="margin-top:8px;min-height:0;font-family:ui-monospace,monospace;font-size:13px" aria-label="Search {{ loop.index }}">{{ idea.query }}</textarea>
+    </div>
+    {% endfor %}
+    {% if approvals.x_reads %}<p class="approved-note">✓ Covered by your session approval for X API reads ({{ approvals.x_reads }} min left).</p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_paid" value="yes" required><span>OK to use X credits for the ticked searches (about ${{ '%.2f'|format(0.15 * ideas.ideas|length) }} if all run).</span></label>{% endif %}
+    {% if approvals.ai_share %}<p class="approved-note">✓ AI sorting is covered by your session approval for AI.</p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_ai_screen" value="yes" checked><span>Let AI sort the new people found (shares their public profile and posts with the AI provider).</span></label>{% endif %}
+    <div class="actions"><button class="button" type="submit">Run selected searches ↗</button><span class="help">People found by more than one search are a stronger sign of fit.</span></div>
+  </form>
+</section>
+{% endif %}
+{% if rows and runs and not campaign.is_controlled_test %}
+  {% set last = runs[0] %}
+  {% if last.status in ['failed', 'interrupted'] %}<div class="notice error" role="status"><strong>Latest run: {{ last.status|label }}</strong><br>{{ last.summary }}</div>
+  {% elif 'AI screening was unavailable' in last.summary or 'left as Needs evidence (AI unavailable)' in last.summary %}<div class="notice warn" role="status"><strong>AI could not sort these people.</strong> The AI service did not answer, so everyone is marked “Needs evidence”. This is not a judgment about them. When AI is running again, click <strong>Sort again with AI</strong> below (no X cost).</div>{% endif %}
+{% endif %}
 <div class="section-heading"><h2>{{ 'People' if campaign.is_controlled_test else 'Step 2 · Choose who to contact' }}</h2>
   <div class="actions" style="margin:0"><span class="help">{{ ('AI screen · ' ~ llm_model) if llm_configured else 'AI screening not configured' }} · Human review required</span>
   {% if rows and not campaign.is_controlled_test and not campaign.archived_at and llm_configured %}<form method="post" action="/campaigns/{{ campaign.id }}/rescreen"><input type="hidden" name="csrf" value="{{ csrf }}">{% if not approvals.ai_share %}<input type="hidden" name="confirm_ai" value="yes">{% endif %}<button class="button ghost" type="submit" title="Shares public profiles and posts with the AI provider. No X cost.">↻ Sort again with AI (shares public profiles)</button></form>{% endif %}</div>
@@ -64,7 +101,8 @@
   <div class="person-head">
     <div><p class="person-name">{{ row.candidate.name or row.candidate.username }}</p><a class="help" href="https://x.com/{{ row.candidate.username }}" target="_blank" rel="noopener noreferrer">@{{ row.candidate.username }} on X ↗</a></div>
     <div style="text-align:right">
-      <span class="tag {% if row.link.assessment == 'Work signals' %}good{% elif row.link.assessment == 'Check account type' %}pending{% else %}grey{% endif %}">{{ row.link.assessment }}</span>
+      {% set ai_off = row.link.reason.startswith('AI provider was unreachable') or row.link.reason.startswith('AI screening could not') or row.link.reason.startswith('AI screening is not configured') or row.link.reason.startswith('AI screening was not approved') %}
+      <span class="tag {% if row.link.assessment == 'Work signals' %}good{% elif row.link.assessment == 'Check account type' %}pending{% else %}grey{% endif %}">{{ 'Not sorted by AI' if ai_off else row.link.assessment }}</span>
       {% if row.link.review_state == 'shortlisted' %}<br><span class="tag {{ 'good' if row.message == 'sent' else ('bad' if row.message == 'check' else 'grey') }}" style="margin-top:6px">{{ {'sent': '✓ Message sent', 'check': 'Check send on X', 'approved': 'Approved, not sent', 'draft': 'Draft saved', 'rejected': 'Draft rejected'}.get(row.message, 'No message yet') }}</span>{% endif %}
     </div>
   </div>
@@ -94,5 +132,6 @@
 {% endfor %}
 {% endif %}
 {% if not campaign.archived_at %}<form method="post" action="/campaigns/{{ campaign.id }}/archive" style="margin-top:24px"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="archive"><button class="button ghost" type="submit">Archive this campaign</button> <span class="help">Hides it from the list. Nothing is deleted.</span></form>{% endif %}
+<script src="{{ url_for('static', path='query.js') }}"></script>
 {% if runs %}<details class="panel"><summary>Search history</summary>{% for run in runs %}<p><strong>#{{ run.id }} · {{ run.status|label }} · {{ run.created_at.strftime('%d %b %H:%M') }} UTC</strong><br><span class="help">{{ run.summary }}</span></p>{% endfor %}</details>{% endif %}
 {% endblock %}

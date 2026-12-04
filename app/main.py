@@ -27,7 +27,7 @@ from app.discovery import apply_screening, discovery_summary, load_campaign_cand
 from app.drafting import DraftConflict, decide_draft, save_draft
 from app.generation import generate_draft, save_suggestion
 from app.inbox import sync_conversation, tracking_status
-from app.llm import DM_INVITATION, LLMClient, UNKNOWN_LABELS
+from app.llm import DM_INVITATION, LLMClient, LLMError, MAX_SUGGESTED_QUERIES, UNKNOWN_LABELS
 from app.models import utcnow, User, Campaign, CampaignCandidate, Candidate, ChatEvent, ContactPermission, ControlledTestSend, Conversation, ConversationSetup, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt, SyncRun
 from app.sending import SendBlocked, body_digest, record_permission, send_approved
 from app.x_client import XApiError, XClient
@@ -181,6 +181,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     # Approvals are tied to this app process, so a restart always clears them.
     boot_id = secrets.token_hex(16)
     busy_campaigns = set()
+    search_ideas = {}
 
     @contextmanager
     def campaign_operation(campaign_id):
@@ -605,13 +606,23 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             segment = str(form.get('segment', '')).strip()
             if not 1 <= len(segment) <= 1500:
                 raise ValueError('Describe who you are looking for in 1 to 1500 characters.')
+            source_type = str(form.get('source_type', '')).strip()
+            source_value = str(form.get('source_value', '')).strip()
+            if source_type or source_value:
+                source_value = normalize_source(source_type, source_value)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         with sessions.begin() as db:
             campaign = db.get(Campaign, campaign_id)
             if not campaign:
                 raise HTTPException(404, 'Campaign not found.')
+            if campaign.is_controlled_test:
+                raise HTTPException(409, 'Test campaigns have no search to edit.')
             campaign.goal, campaign.call_to_action, campaign.segment = goal, call_to_action, segment
+            if (source_type or source_value) and (source_type, source_value) != (campaign.source_type, campaign.source_value):
+                # A new search starts from the first page of results.
+                campaign.source_type, campaign.source_value = source_type, source_value
+                campaign.discovery_cursor, campaign.discovery_cursor_query = None, ''
         return RedirectResponse(f'/campaigns/{campaign_id}?saved=1', status_code=303)
 
     @app.get('/campaigns/{campaign_id}')
@@ -643,7 +654,9 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
                                   else drafts.get(cid))
         counts = {key: sum(1 for row in rows if row['link'].review_state == key)
                   for key in ('unreviewed', 'shortlisted', 'dismissed')}
+        ideas = search_ideas.get((chat_owner(request), campaign_id))
         return render(request, 'campaign.html', {'campaign': campaign, 'rows': rows, 'runs': runs, 'counts': counts,
+            'ideas': ideas,
             'llm_configured': settings.llm_configured, 'llm_model': settings.llm_model})
 
     @app.post('/campaigns/{campaign_id}/archive')
@@ -677,7 +690,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             await run_in_threadpool(run_discovery, campaign_id, screen)
         return RedirectResponse(f'/campaigns/{campaign_id}', status_code=303)
 
-    def run_discovery(campaign_id, screen=True):
+    def run_discovery(campaign_id, screen=True, queries=None):
+        """queries: several topic searches to run once each and merge (AI suggested, human approved)."""
         with sessions() as db:
             campaign = db.get(Campaign, campaign_id)
             if not campaign:
@@ -685,6 +699,11 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             if campaign.is_controlled_test:
                 raise HTTPException(409, 'Controlled tests use their fixed owned recipient; discovery is not available.')
             source_type, source_value, segment = campaign.source_type, campaign.source_value, campaign.segment
+            # Continue where the last topic search stopped, but only for the same query.
+            cursor = (campaign.discovery_cursor if source_type == 'topic'
+                      and campaign.discovery_cursor_query == source_value else None)
+            known = set(db.scalars(select(CampaignCandidate.candidate_id)
+                                   .where(CampaignCandidate.campaign_id == campaign_id)))
         try:
             with sessions.begin() as db:
                 run = DiscoveryRun(campaign_id=campaign_id, status='running')
@@ -694,24 +713,129 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         except IntegrityError:
             raise HTTPException(409, 'Discovery is already running for this campaign.') from None
         try:
-            users, posts = app.state.x_client.discover(source_type, source_value)
+            per_query = []
+            if queries:
+                users, posts, hits, errors = [], [], {}, []
+                for query in queries:
+                    try:
+                        found_users, found_posts = app.state.x_client.discover('topic', query)[:2]
+                    except XApiError as exc:
+                        errors.append(str(exc))
+                        per_query.append(0)
+                        continue
+                    per_query.append(len(found_users))
+                    users.extend(found_users)
+                    posts.extend(found_posts)
+                    for user in found_users:
+                        hits[str(user.get('id'))] = hits.get(str(user.get('id')), 0) + 1
+                if errors and len(errors) == len(queries):
+                    raise XApiError(errors[0])
+                next_token = None
+            else:
+                result = (app.state.x_client.discover(source_type, source_value, next_token=cursor) if cursor
+                          else app.state.x_client.discover(source_type, source_value))
+                users, posts = result[0], result[1]
+                next_token = result[2] if len(result) > 2 else None
             with sessions.begin() as db:
                 discovered = save_results(db, campaign_id, users, posts)
+                if source_type == 'topic' and not queries:
+                    campaign = db.get(Campaign, campaign_id)
+                    campaign.discovery_cursor = next_token
+                    campaign.discovery_cursor_query = source_value if next_token else ''
+            # Only new people need AI; people found before keep their label.
+            fresh = [item for item in discovered if item['candidate_id'] not in known]
             if screen or not settings.llm_configured:
-                assessments, stats = screen_discovered(app.state.llm_client, segment, discovered)
+                assessments, stats = screen_discovered(app.state.llm_client, segment, fresh)
             else:
-                assessments, stats = skipped_screening(discovered)
+                assessments, stats = skipped_screening(fresh)
             with sessions.begin() as db:
                 apply_screening(db, campaign_id, assessments)
                 run = db.get(DiscoveryRun, run_id)
                 run.status = 'complete'
                 run.resources_read = len(users) + len(posts)
-                run.summary = discovery_summary(len(users), len(posts), stats)
+                summary = discovery_summary(len(users), len(posts), stats)
+                summary += f' {len(fresh)} new {"person" if len(fresh) == 1 else "people"}.'
+                if queries:
+                    repeated = sum(1 for count in hits.values() if count > 1)
+                    summary += (f' Ran {len(queries)} AI suggested searches (people found per search: '
+                                + ', '.join(str(n) for n in per_query) + ').')
+                    if repeated:
+                        summary += f' {repeated} matched more than one search, a stronger sign of fit.'
+                    if errors:
+                        summary += f' {len(errors)} search{"es" if len(errors) > 1 else ""} failed: {errors[0]}'
+                elif source_type == 'topic':
+                    summary += (' Find more will fetch the next page of results.' if next_token else
+                                ' No more results for this search right now; next time starts from the top. '
+                                'Try different words to reach new people.')
+                run.summary = summary
         except Exception as exc:
             with sessions.begin() as db:
                 run = db.get(DiscoveryRun, run_id)
                 run.status = 'failed'
                 run.summary = str(exc) if isinstance(exc, XApiError) else 'Discovery could not finish. Some reads may have been billed. No automatic retry was made.'
+
+    def search_context(db, campaign_id):
+        """Public examples the operator already judged: people to find more of, and to avoid."""
+        def examples(state):
+            items = []
+            for link in db.scalars(select(CampaignCandidate).where(CampaignCandidate.campaign_id == campaign_id,
+                                   CampaignCandidate.review_state == state).limit(5)):
+                post = db.scalar(select(Evidence.text).where(Evidence.campaign_id == campaign_id,
+                                 Evidence.candidate_id == link.candidate_id).order_by(Evidence.posted_at.desc()))
+                items.append({'bio': (link.candidate.bio or '')[:300], 'recent_post': (post or '')[:300]})
+            return items
+        return examples('shortlisted'), examples('dismissed')
+
+    @app.post('/campaigns/{campaign_id}/suggest-searches')
+    async def suggest_searches(request: Request, campaign_id: int):
+        form = await checked_form(request)
+        ensure_active(campaign_id)
+        if not settings.llm_configured:
+            raise HTTPException(422, 'AI is not set up. Ask the app owner to set LLM_API_KEY and LLM_MODEL.')
+        if not confirmed(request, form, 'confirm_ai', 'ai_share'):
+            raise HTTPException(422, 'Approve sharing the campaign description and chosen profiles with the AI provider.')
+        with sessions() as db:
+            campaign = db.get(Campaign, campaign_id)
+            if not campaign or campaign.is_controlled_test:
+                raise HTTPException(404, 'Campaign not found.')
+            liked, skipped = search_context(db, campaign_id)
+            payload = {'audience': campaign.segment[:1500], 'goal': (campaign.goal or '')[:500],
+                       'current_query': campaign.source_value if campaign.source_type == 'topic' else '',
+                       'liked_examples': liked, 'skipped_examples': skipped}
+        from starlette.concurrency import run_in_threadpool
+        try:
+            with campaign_operation(campaign_id):
+                ideas = await run_in_threadpool(app.state.llm_client.suggest_queries, payload)
+        except LLMError as exc:
+            raise HTTPException(502, str(exc)) from None
+        # Kept in memory (not the cookie, which has a 4 KB limit) for this browser session.
+        search_ideas[(chat_owner(request), campaign_id)] = {'campaign': campaign_id, 'ideas': ideas,
+                                                            'used_examples': len(liked) + len(skipped)}
+        return RedirectResponse(f'/campaigns/{campaign_id}?ideas=1#ideas', status_code=303)
+
+    @app.post('/campaigns/{campaign_id}/discover-many')
+    async def discover_many(request: Request, campaign_id: int):
+        form = await checked_form(request)
+        ensure_active(campaign_id)
+        if not confirmed(request, form, 'confirm_paid', 'x_reads'):
+            raise HTTPException(422, 'Confirm X credit use before running the searches.')
+        queries = []
+        for index in range(1, MAX_SUGGESTED_QUERIES + 1):
+            if form.get(f'use_{index}') == 'yes':
+                try:
+                    query = normalize_source('topic', str(form.get(f'query_{index}', '')))
+                except ValueError as exc:
+                    raise HTTPException(422, f'Search {index}: {exc}') from None
+                if query not in queries:
+                    queries.append(query)
+        if not queries:
+            raise HTTPException(422, 'Tick at least one search to run.')
+        screen = settings.llm_configured and confirmed(request, form, 'confirm_ai_screen', 'ai_share')
+        from starlette.concurrency import run_in_threadpool
+        with campaign_operation(campaign_id):
+            await run_in_threadpool(run_discovery, campaign_id, screen, queries)
+        search_ideas.pop((chat_owner(request), campaign_id), None)
+        return RedirectResponse(f'/campaigns/{campaign_id}', status_code=303)
 
     @app.post('/campaigns/{campaign_id}/rescreen')
     async def rescreen_campaign(request: Request, campaign_id: int):

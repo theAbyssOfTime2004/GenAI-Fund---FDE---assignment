@@ -154,7 +154,7 @@ input:focus,textarea:focus,select:focus{outline:2px solid #9ccdb2;border-color:v
 .progress-next{margin:10px 0 0;font-size:14px}.progress-next.error{color:var(--bad)}
 
 /* Approvals */
-.approvals{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:14px 18px;margin:0 0 18px}
+.approvals{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:14px 18px;margin:18px 0}
 .approvals-head{display:flex;flex-direction:column;gap:2px;margin-bottom:6px}
 .approval{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:10px 0;border-top:1px solid var(--line)}
 .approval:first-of-type{border-top:0}
