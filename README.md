@@ -12,6 +12,18 @@ it and replied; Chat sync showed `replied` and a repeat sync added zero events.
 Encrypted key initialization to that recipient was denied; the successful request
 used an explicitly approved unencrypted route. See [VALIDATION.md](VALIDATION.md).
 
+## Hosted mode (new)
+
+The app can also run on a server for a team: `APP_MODE=hosted` adds a login page
+(scrypt password hashes, forced password change, lockout), lets users **Connect X**
+in the browser (OAuth 2.0 with PKCE), and sends through the X Direct Messages API,
+so no Chat passcode or encryption SDK is needed. All approval, contact basis and
+"never twice" guards are unchanged. Campaigns now also have a **goal** and a
+human-written **closing line** used in every draft.
+
+- Using it: [QUICKSTART.md](QUICKSTART.md) (one page).
+- Putting it on a free server with HTTPS: [DEPLOY.md](DEPLOY.md) (Docker + Caddy).
+
 ## Prerequisites
 
 - Python 3.12; Windows x64 is the tested platform.

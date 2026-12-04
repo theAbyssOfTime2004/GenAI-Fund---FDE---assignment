@@ -74,7 +74,7 @@ class LLMScreeningUnitTests(unittest.TestCase):
             self.assertEqual(request.url.path, '/v1/chat/completions')
             self.assertEqual(body['model'], 'mlx-community/Qwen3.8-27B-4bit')
             self.assertEqual(body['max_tokens'], 160)
-            self.assertEqual(body['max_completion_tokens'], 160)
+            self.assertNotIn('max_completion_tokens', body)  # local servers read max_tokens
             self.assertEqual(body['response_format'], {'type': 'json_object'})
             user_payload = json.loads(body['messages'][1]['content'])
             self.assertEqual(user_payload['audience'], 'Embodied AI founders')
@@ -164,6 +164,7 @@ class DiscoveryScreeningWebTests(unittest.TestCase):
         page = client.post(path + '/discover', data={
             'csrf': self._token(client, path),
             'confirm_paid': 'yes',
+            'confirm_ai_screen': 'yes',
         })
         self.assertEqual(page.status_code, 200)
         return path, page
@@ -271,7 +272,9 @@ class DiscoveryScreeningWebTests(unittest.TestCase):
             self.assertEqual(x_client.calls, 1)
             client.post(path + '/candidates/101/review', data={'csrf': self._token(client, path), 'state': 'shortlisted'})
             state['up'] = True
-            page = client.post(path + '/rescreen', data={'csrf': self._token(client, path)})
+            refused = client.post(path + '/rescreen', data={'csrf': self._token(client, path)})
+            self.assertEqual(refused.status_code, 422)  # sharing with AI needs approval
+            page = client.post(path + '/rescreen', data={'csrf': self._token(client, path), 'confirm_ai': 'yes'})
             self.assertEqual(page.status_code, 200)
             self.assertEqual(x_client.calls, 1)
             self.assertIn('Screened 3/3 saved accounts with AI', page.text)
@@ -283,7 +286,8 @@ class DiscoveryScreeningWebTests(unittest.TestCase):
                 self.assertEqual(links['103'].assessment, 'Needs evidence')
             # Archived campaigns refuse re-screening.
             client.post(path + '/archive', data={'csrf': self._token(client, path), 'action': 'archive'})
-            self.assertEqual(client.post(path + '/rescreen', data={'csrf': self._token(client, path)}).status_code, 409)
+            self.assertEqual(client.post(path + '/rescreen', data={'csrf': self._token(client, path),
+                                                                   'confirm_ai': 'yes'}).status_code, 409)
 
 
 if __name__ == '__main__':

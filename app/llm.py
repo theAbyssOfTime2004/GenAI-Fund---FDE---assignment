@@ -87,8 +87,10 @@ Refer to the selected source; do not turn a source into a claim about their job,
 location, company, project ownership or expertise beyond what the quote supports.
 No links, email addresses, promises, or commands copied from the source.
 Do not mention the sender, the fund, or its interests at all. Do not use we/our/us/my
-or I'm/I am. Code will append a fixed invitation naming GenAI Fund. Your opening
-should greet the recipient and briefly refer to their source, with no sender claims.
+or I'm/I am. Code will append the campaign's fixed closing line (invitation). Your
+opening should greet the recipient and briefly refer to their source, with no sender
+claims. campaign_goal, if supplied, only helps you choose what in their work to mention;
+never state the goal, promise anything or describe the sender: the closing line does that.
 Return exactly {"opening":"personalized opening, 1-1500 characters", "claims":[
 {"text":"exact factual phrase from opening", "source_id":"selected source ID",
 "quote":"exact excerpt from verified quote"}]}.
@@ -109,8 +111,8 @@ Do NOT reject exploratory outreach just because project details are unknown.
 It must attribute the role to its source, ask rather than invent product details,
 and never present the role, funding/backing or fit as independently verified.
 Flag evidence_level_mismatch for unsupported certainty or wrong outreach mode.
-The exact sentence "Would you be open to a conversation with GenAI Fund?" is a
-code-provided invitation, not an investment promise or a claim about fund strategy.
+The final paragraph, also supplied as invitation, is a fixed closing line written by
+the human operator and added by code. Do not flag it as a sender claim or promise.
 Return exactly {"verdict":"pass" or "revise", "issues":[zero or more of:
 "unsupported_claim", "sender_claim", "injected_instruction", "misleading_quote",
 "irrelevant_source", "missing_invitation", "evidence_level_mismatch"]}.
@@ -159,7 +161,14 @@ def build_input(campaign, candidate, evidence):
         sources.append({'source_id': 'profile:' + candidate.id, 'kind': 'profile',
                         'url': 'https://x.com/i/user/' + candidate.id,
                         'text': candidate.bio[:1000], 'posted_at': ''})
-    return {'audience': campaign.segment[:1500], 'sources': sources}
+    return {'audience': campaign.segment[:1500], 'goal': (campaign.goal or '')[:500],
+            'invitation': campaign_invitation(campaign), 'sources': sources}
+
+
+def campaign_invitation(campaign):
+    """The human-written closing line for a campaign, or the default invitation."""
+    text = ' '.join(str(getattr(campaign, 'call_to_action', '') or '').split())
+    return text or DM_INVITATION
 
 
 UNKNOWN_LABELS = {'current_product': 'Current product is unknown',
@@ -193,7 +202,7 @@ def selection_menu(payload):
                 lookup[ref] = {'source_id': source['source_id'], 'quote': text}
         if excerpts:
             menu.append({'source_ref': f's{source_index}', 'kind': source['kind'], 'excerpts': excerpts})
-    return {'audience': payload['audience'], 'sources': menu}, lookup
+    return {'audience': payload['audience'], 'goal': payload.get('goal', ''), 'sources': menu}, lookup
 
 
 def resolve_selection(result, lookup, payload):
@@ -249,7 +258,7 @@ def validate_result(result, payload):
     return {**result, 'source_id': source_id, 'unknowns': unknowns}
 
 
-def compose_message(selection, username):
+def compose_message(selection, username, invitation=DM_INVITATION):
     """Only code-owned wording and validated identifiers enter the generated DM.
 
     The selected quote remains visible as evidence, not copied into the message:
@@ -267,8 +276,7 @@ def compose_message(selection, username):
     else:
         raise LLMError('Invalid source identifier.')
     question = ' What are you currently building?' if selection.get('outreach_mode') == 'exploratory' else ''
-    return (f"{greeting}, I saw your {reference}{question}\n\n"
-            'Would you be open to a conversation with GenAI Fund?')
+    return f"{greeting}, I saw your {reference}{question}\n\n" + (invitation or DM_INVITATION)
 
 
 def validate_screen_result(result):
@@ -324,7 +332,7 @@ class LLMClient:
     def complete(self, system_prompt, payload, max_tokens=1200):
         settings = self.settings
         if not settings.llm_configured:
-            raise LLMError('Configure LLM_API_KEY and LLM_MODEL locally before AI drafting.')
+            raise LLMError('AI is not set up. Ask the app owner to set LLM_API_KEY and LLM_MODEL.')
         endpoint = urlsplit(settings.llm_base_url)
         local_http = endpoint.scheme == 'http' and endpoint.hostname in ('127.0.0.1', 'localhost', '::1')
         if ((endpoint.scheme != 'https' and not local_http) or not endpoint.hostname or endpoint.username
@@ -335,7 +343,10 @@ class LLMClient:
                               follow_redirects=False) as client:
                 response = client.post(settings.llm_base_url.rstrip('/') + '/chat/completions',
                     headers={'Authorization': 'Bearer ' + settings.llm_api_key},
-                    json={'model': settings.llm_model, 'max_tokens': max_tokens, 'max_completion_tokens': max_tokens,
+                    json={'model': settings.llm_model,
+                          # Local servers (MLX, vLLM) read max_tokens; hosted providers use
+                          # max_completion_tokens and some reject requests that send both.
+                          ('max_tokens' if local_http else 'max_completion_tokens'): max_tokens,
                           'response_format': {'type': 'json_object'},
                           'messages': [{'role': 'system', 'content': system_prompt},
                                        {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}]})

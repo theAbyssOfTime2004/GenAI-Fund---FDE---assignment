@@ -5,21 +5,21 @@
 {% set send_unknown = sender_attempts|selectattr('status', 'equalto', 'unknown')|list %}
 {% set replied = tracking and tracking.status == 'replied' and tracking.attempt and tracking.attempt.message_id in (own_attempts|map(attribute='message_id')|list) %}
 {% set steps = [
-  {'label': 'Shortlist', 'done': link.review_state == 'shortlisted', 'href': '/campaigns/' ~ campaign.id,
-   'hint': 'Shortlist this person on the campaign page before composing.'},
+  {'label': 'Shortlist', 'done': link.review_state == 'shortlisted', 'href': '/campaigns/' ~ campaign.id ~ '?state=unreviewed',
+   'hint': 'Choose Contact for this person on the campaign page.'},
   {'label': 'Save draft', 'done': draft is not none, 'href': '#compose',
-   'hint': 'Write or generate a message, then save it as a revision.'},
-  {'label': 'Approve', 'done': draft is not none and draft.status == 'approved', 'href': '#compose',
-   'hint': 'Read the saved revision below the message box and approve that exact text.'},
-  {'label': 'Unlock Chat', 'done': chat.unlocked, 'href': '/settings#chat',
-   'hint': 'Unlock sender A with its Chat passcode in Settings (lasts up to 10 minutes).'},
-  {'label': 'Record consent' if campaign.is_controlled_test else 'Contact basis',
+   'hint': 'Write the message (or let AI write it), then click Save message.'},
+  {'label': 'Approve', 'done': draft is not none and draft.status == 'approved', 'href': '#approve',
+   'hint': 'Read the saved message and click Approve.'},
+  {'label': 'Connect X' if direct_mode else 'Unlock Chat', 'done': chat.unlocked, 'href': '/settings#x' if direct_mode else '/settings#chat',
+   'hint': 'Connect your X account in Settings.' if direct_mode else 'Unlock sender A with its Chat passcode in Settings (lasts up to 10 minutes).'},
+  {'label': 'Record consent' if campaign.is_controlled_test else ('Reason to contact' if direct_mode else 'Contact basis'),
    'done': permission is not none and permission.status in (['consented'] if campaign.is_controlled_test else ['consented', 'first_outreach']), 'href': '#send',
-   'hint': 'Record test-account ownership as consent.' if campaign.is_controlled_test else 'Record explicit consent, or approve this as a one-time first outreach with the evidence you relied on.'},
+   'hint': 'Say that this is your own test account.' if campaign.is_controlled_test else 'Choose why you can contact this person (usually: first introduction).'},
   {'label': 'Send', 'done': sent|length > 0, 'href': '#send',
-   'hint': 'Type the confirmation phrase and send the approved revision.'},
+   'hint': 'Tick the box under the message and click Send.' if direct_mode else 'Type the confirmation phrase and send the approved revision.'},
   {'label': 'Track reply', 'done': replied, 'href': '/inbox/' ~ candidate.id,
-   'hint': 'Check the recipient on X, then sync the conversation in Inbox.'},
+   'hint': 'Open the conversation and click Check for replies.'},
 ] %}
 {% set ns = namespace(current=none) %}
 {% for step in steps %}{% if ns.current is none and not (step.done or (sent and loop.index < 7)) %}{% set ns.current = loop.index0 %}{% endif %}{% endfor %}
@@ -34,9 +34,9 @@
   {% endfor %}
   </ol>
   {% if send_unknown %}
-  <p class="progress-next error"><strong>Blocked:</strong> an earlier send has an unknown outcome. Inspect X; do not retry.</p>
+  <p class="progress-next error"><strong>Check X first:</strong> we could not confirm an earlier send. Look in X before doing anything; the app will not send again.</p>
   {% elif ns.current is not none %}
   {% set next = steps[ns.current] %}
-  <p class="progress-next"><strong>Next:</strong> {{ next.hint }} <a href="{{ next.href }}">Go there →</a></p>
+  <p class="progress-next"><strong>Next:</strong> {{ next.hint }} <a href="{{ next.href }}">Go →</a></p>
   {% endif %}
 </nav>

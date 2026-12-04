@@ -1,26 +1,98 @@
 {% extends "base.html" %}
 {% block title %}{{ campaign.name }}{% endblock %}
 {% block content %}
-<a class="back" href="/">← All campaigns</a><div class="page-heading"><div><span class="eyebrow">CAMPAIGN / {{ 'CONTROLLED TEST' if campaign.is_controlled_test else ('TOPIC SEARCH' if campaign.source_type == 'topic' else 'SEED ACCOUNTS') }}</span><h1>{{ campaign.name }}</h1><p class="lead break">{{ campaign.segment }}</p></div><div class="heading-actions"><span class="tag">{{ rows|length }} people</span>{% if not campaign.archived_at %}<form method="post" action="/campaigns/{{ campaign.id }}/archive"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="archive"><button class="button secondary" type="submit">Archive campaign</button></form>{% endif %}</div></div>
-{% if campaign.archived_at %}<div class="notice archived-notice" role="status"><p><strong>Archived on {{ campaign.archived_at.strftime('%d %b %Y') }}.</strong> This campaign is read-only: discovery, review, drafting and sending are paused. History is kept.</p><form method="post" action="/campaigns/{{ campaign.id }}/archive"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="restore"><button class="button " type="submit">Restore campaign</button></form></div>{% endif %}
-{% if campaign.is_controlled_test %}<section class="panel"><h2>Owned test account</h2><p class="notice">The recipient was resolved directly from X. This campaign tests delivery and replies, not investment fit.</p><p>{{ campaign.test_attestation }}</p></section>{% elif not campaign.archived_at %}
-{% with scopes=['x_reads'] %}{% include "approvals_bar.html" %}{% endwith %}
-<section class="panel"><h2>{{ 'Discover more people' if runs else 'Find your first evidence' }}</h2><p class="break"><code>{{ campaign.source_value }}</code></p>
-{% if campaign.source_type == 'topic' %}<p class="help">One page, up to 10 recent posts plus author profiles. More results may exist; this run does not fetch additional pages.</p>{% else %}<p class="help">Up to 3 seed profiles and 5 original posts per seed (up to 4 API requests). Seeds themselves are evaluated; network expansion is not included yet.</p>{% endif %}
-<form method="post" action="/campaigns/{{ campaign.id }}/discover"><input type="hidden" name="csrf" value="{{ csrf }}">{% if approvals.x_reads %}<p class="approved-note">✓ Covered by your session approval for X API reads ({{ approvals.x_reads }} min left). <a href="#approvals">Review or revoke</a></p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_paid" value="yes" required><span>I approve this bounded discovery run using my X API credits.</span></label>{% endif %}<div class="actions"><button class="button" type="submit">Discover people ↗</button><span class="muted">No messages will be sent.</span></div></form>
-{% if runs %}<div class="notice {% if runs[0].status in ['failed', 'interrupted'] %}error{% endif %}" role="status"><strong>Latest run: {{ runs[0].status|label }}</strong><br>{{ runs[0].summary or 'Discovery is running. Refresh this page for the result.' }}</div>{% endif %}
-</section>
+{% set default_tab = 'unreviewed' if counts.unreviewed else ('shortlisted' if counts.shortlisted else 'all') %}
+{% set filter = request.query_params.get('state', default_tab) %}{% if filter not in ['all', 'unreviewed', 'shortlisted', 'dismissed'] %}{% set filter = 'all' %}{% endif %}
+{% set here = '/campaigns/' ~ campaign.id ~ '?state=' ~ filter %}
+<a class="back" href="/">← Campaigns</a>
+<div class="topline">
+  <div><span class="eyebrow">{{ 'Test with my own accounts' if campaign.is_controlled_test else ('Topic search' if campaign.source_type == 'topic' else 'Seed accounts') }}</span>
+  <h1>{{ campaign.name }}</h1>
+  <p class="lead break"><strong>Who:</strong> {{ campaign.segment }}</p>
+  {% if campaign.goal %}<p class="lead break"><strong>Goal:</strong> {{ campaign.goal }}</p>{% endif %}</div>
+</div>
+{% if request.query_params.get('saved') %}<p class="notice ok" role="status">Campaign details saved.</p>{% endif %}
+{% if campaign.archived_at %}<div class="notice archived-notice" role="status"><p><strong>Archived on {{ campaign.archived_at.strftime('%d %b %Y') }}.</strong> This campaign is read-only. Nothing was deleted.</p><form method="post" action="/campaigns/{{ campaign.id }}/archive"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="restore"><button class="button" type="submit">Restore campaign</button></form></div>{% endif %}
+
+{% if campaign.is_controlled_test %}
+<section class="panel"><h2>Your own test account</h2><p class="muted">This campaign tests sending and replies between accounts you own. It does not judge fit.</p><p>{{ campaign.test_attestation }}</p></section>
+{% elif not campaign.archived_at %}
+<{{ 'details' if rows else 'section' }} class="panel" id="find">
+  {% if rows %}<summary>⌕ Find more people or edit this campaign</summary>{% endif %}
+  <div class="topline" style="margin:{{ '12px 0 0' if rows else '0' }}"><div><h2>{{ 'Find more people' if rows else 'Step 1 · Find people' }}</h2>
+  <p class="help">{% if campaign.source_type == 'topic' %}Reads one page of up to 10 recent posts and their authors (about $0.15 on X).{% else %}Reads up to 3 accounts and 5 posts each.{% endif %} No messages are sent.</p></div></div>
+  <p class="break"><code>{{ campaign.source_value }}</code></p>
+  <form method="post" action="/campaigns/{{ campaign.id }}/discover"><input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if approvals.x_reads %}<p class="approved-note">✓ Covered by your session approval for X API reads ({{ approvals.x_reads }} min left).</p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_paid" value="yes" required><span>OK to use X credits for this search.</span></label>{% endif %}
+    {% if llm_configured %}{% if approvals.ai_share %}<p class="approved-note">✓ AI sorting is covered by your session approval for AI ({{ approvals.ai_share }} min left).</p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_ai_screen" value="yes" checked><span>Let AI sort the people found (shares their public profile and posts with the AI provider).</span></label>{% endif %}{% endif %}
+    <div class="actions"><button class="button{% if not rows %} big{% endif %}" type="submit">{{ 'Find more people' if rows else 'Find people' }} ↗</button><span class="help">Takes up to a minute.</span></div>
+  </form>
+  {% if runs %}<div class="notice {% if runs[0].status in ['failed', 'interrupted'] %}error{% endif %}" role="status"><strong>Latest run: {{ runs[0].status|label }}</strong><br>{{ runs[0].summary or 'Still running. Refresh this page in a moment.' }}</div>{% endif %}
+  {% with scopes=['x_reads', 'ai_share'] if llm_configured else ['x_reads'] %}{% include "approvals_bar.html" %}{% endwith %}
+  <details class="more"><summary>Edit who, goal and closing line</summary>
+    <form method="post" action="/campaigns/{{ campaign.id }}/details"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <label for="segment">Who do you want to reach?</label><textarea id="segment" name="segment" maxlength="1500" required>{{ campaign.segment }}</textarea>
+      <label for="goal">What do you want from them?</label><textarea id="goal" name="goal" maxlength="500">{{ campaign.goal }}</textarea>
+      <label for="call_to_action">Closing line of every message</label><input id="call_to_action" name="call_to_action" maxlength="300" placeholder="{{ default_invitation }}" value="{{ campaign.call_to_action }}">
+      <p class="help">Changes apply to new drafts. Saved messages keep their text.</p>
+      <button class="button secondary" type="submit">Save details</button>
+    </form>
+  </details>
+</{{ 'details' if rows else 'section' }}>
 {% endif %}
-<div class="section-heading"><h2>People & evidence</h2><div class="actions"><span class="muted">{{ ('AI screen · ' ~ llm_model) if llm_configured else 'AI screening not configured' }} · Human review required</span>{% if rows and not campaign.is_controlled_test and not campaign.archived_at and llm_configured %}<form method="post" action="/campaigns/{{ campaign.id }}/rescreen"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="button secondary" type="submit">Re-screen with AI (0 X calls)</button></form>{% endif %}</div></div>
-{% if request.query_params.get('rescreened') is not none %}<div class="notice {% if request.query_params.get('screen_error') %}error{% endif %}" role="status">{% if request.query_params.get('screen_error') %}AI screened {{ request.query_params.get('rescreened') }}/{{ request.query_params.get('total') }} saved accounts; remaining accounts stayed Needs evidence (0 X API calls).{% else %}Screened {{ request.query_params.get('rescreened') }}/{{ request.query_params.get('total') }} saved accounts with AI using stored evidence (0 X API calls).{% endif %}</div>{% endif %}
-{% if not rows %}<section class="empty"><div class="empty-icon">⌕</div><h2>No people discovered yet.</h2><p>Start a discovery run to collect profiles and supporting posts.</p></section>{% else %}
-{% set filter = request.query_params.get('state', 'all') %}{% if filter not in ['all', 'unreviewed', 'shortlisted', 'dismissed'] %}{% set filter = 'all' %}{% endif %}
+
+<div class="section-heading"><h2>{{ 'People' if campaign.is_controlled_test else 'Step 2 · Choose who to contact' }}</h2>
+  <div class="actions" style="margin:0"><span class="help">{{ ('AI screen · ' ~ llm_model) if llm_configured else 'AI screening not configured' }} · Human review required</span>
+  {% if rows and not campaign.is_controlled_test and not campaign.archived_at and llm_configured %}<form method="post" action="/campaigns/{{ campaign.id }}/rescreen"><input type="hidden" name="csrf" value="{{ csrf }}">{% if not approvals.ai_share %}<input type="hidden" name="confirm_ai" value="yes">{% endif %}<button class="button ghost" type="submit" title="Shares public profiles and posts with the AI provider. No X cost.">↻ Sort again with AI (shares public profiles)</button></form>{% endif %}</div>
+</div>
+{% if request.query_params.get('rescreened') is not none %}<div class="notice {% if request.query_params.get('screen_error') %}warn{% else %}ok{% endif %}" role="status">{% if request.query_params.get('screen_error') %}AI screened {{ request.query_params.get('rescreened') }}/{{ request.query_params.get('total') }} saved accounts; the rest kept their earlier label (0 X API calls).{% else %}Screened {{ request.query_params.get('rescreened') }}/{{ request.query_params.get('total') }} saved accounts with AI using stored evidence (0 X API calls).{% endif %}</div>{% endif %}
+
+{% if not rows %}
+<section class="empty"><div class="empty-icon">⌕</div><h2>No people yet</h2><p>{{ 'Click Find people above. The app saves each person with their public posts so you can judge for yourself.' if not campaign.archived_at else 'This campaign has no people.' }}</p></section>
+{% else %}
 {% set visible = rows if filter == 'all' else rows|selectattr('link.review_state', 'equalto', filter)|list %}
-<nav class="filters" aria-label="Filter people by review state">{% for key, name in [('all', 'All'), ('unreviewed', 'Unreviewed'), ('shortlisted', 'Shortlisted'), ('dismissed', 'Dismissed')] %}<a class="filter{% if filter == key %} active{% endif %}" href="?state={{ key }}"{% if filter == key %} aria-current="true"{% endif %}>{{ name }} <span>{{ rows|length if key == 'all' else rows|selectattr('link.review_state', 'equalto', key)|list|length }}</span></a>{% endfor %}</nav>
-<section class="panel">{% for row in visible %}<article class="candidate state-{{ row.link.review_state }}"><div class="row"><div><h3>{{ row.candidate.name or row.candidate.username }}</h3><a class="muted" href="https://x.com/{{ row.candidate.username }}" target="_blank" rel="noopener noreferrer">@{{ row.candidate.username }} ↗</a></div><span class="tag {% if row.link.assessment != 'Work signals' %}pending{% endif %}">{{ row.link.assessment }}</span></div><p class="bio">{{ row.candidate.bio or 'No bio available.' }}</p><p class="reason">{{ row.link.reason }}</p>
-{% for evidence in row.evidence[:3] %}<blockquote>{{ evidence.text }}</blockquote><a class="muted" href="{{ evidence.url }}" target="_blank" rel="noopener noreferrer">View source post ↗</a><span class="muted"> · {{ evidence.posted_at|when }}</span>{% endfor %}
-{% if not row.evidence and not campaign.is_controlled_test %}<p class="notice">No supporting posts returned. Profile alone is insufficient evidence of project work.</p>{% endif %}
-{% if campaign.archived_at %}<div class="actions"><span class="tag review-tag">{{ row.link.review_state|label }}</span>{% if row.link.review_state == 'shortlisted' %}<a class="button secondary" href="/campaigns/{{ campaign.id }}/candidates/{{ row.candidate.id }}/draft">View message history</a>{% endif %}</div>{% else %}<form method="post" action="/campaigns/{{ campaign.id }}/candidates/{{ row.candidate.id }}/review"><input type="hidden" name="csrf" value="{{ csrf }}"><div class="actions"><span class="tag review-tag">{{ row.link.review_state|label }}</span>{% if row.link.review_state == 'shortlisted' %}<a class="button" href="/campaigns/{{ campaign.id }}/candidates/{{ row.candidate.id }}/draft">Compose / review message →</a>{% else %}<button class="button secondary" name="state" value="shortlisted" type="submit">Shortlist</button>{% endif %}{% if row.link.review_state != 'dismissed' %}<button class="button secondary" name="state" value="dismissed" type="submit">Dismiss</button>{% endif %}{% if row.link.review_state != 'unreviewed' %}<button class="button secondary" name="state" value="unreviewed" type="submit">Reset review</button>{% endif %}</div></form>{% endif %}</article>{% else %}<p class="muted">No {{ filter }} people in this campaign. <a href="?state=all">Show all</a></p>{% endfor %}</section>
+<nav class="steps-tabs" aria-label="Filter people">
+{% for key, name in [('unreviewed', 'To review'), ('shortlisted', 'To contact'), ('dismissed', 'Skipped'), ('all', 'All')] %}
+  <a class="{% if filter == key %}active{% endif %}" href="?state={{ key }}"{% if filter == key %} aria-current="true"{% endif %}>{{ name }} <span class="count">{{ rows|length if key == 'all' else counts[key] }}</span></a>
+{% endfor %}
+</nav>
+{% if filter == 'unreviewed' and visible %}<p class="help">Read each person's profile and posts. <strong>Contact</strong> adds them to your list. <strong>Skip</strong> hides them. You can undo either.</p>{% endif %}
+{% if filter == 'shortlisted' and visible %}<p class="help">Step 3 · Open each person to write, approve and send their message.</p>{% endif %}
+
+{% for row in visible %}
+<article class="person state-{{ row.link.review_state }}">
+  <div class="person-head">
+    <div><p class="person-name">{{ row.candidate.name or row.candidate.username }}</p><a class="help" href="https://x.com/{{ row.candidate.username }}" target="_blank" rel="noopener noreferrer">@{{ row.candidate.username }} on X ↗</a></div>
+    <div style="text-align:right">
+      <span class="tag {% if row.link.assessment == 'Work signals' %}good{% elif row.link.assessment == 'Check account type' %}pending{% else %}grey{% endif %}">{{ row.link.assessment }}</span>
+      {% if row.link.review_state == 'shortlisted' %}<br><span class="tag {{ 'good' if row.message == 'sent' else ('bad' if row.message == 'check' else 'grey') }}" style="margin-top:6px">{{ {'sent': '✓ Message sent', 'check': 'Check send on X', 'approved': 'Approved, not sent', 'draft': 'Draft saved', 'rejected': 'Draft rejected'}.get(row.message, 'No message yet') }}</span>{% endif %}
+    </div>
+  </div>
+  <p class="bio">{{ row.candidate.bio or 'No bio.' }}</p>
+  <p class="reason">{{ row.link.reason }}</p>
+  {% if row.evidence %}<div class="posts">{% for evidence in row.evidence[:3] %}<blockquote>{{ evidence.text }}</blockquote><span class="post-meta">{{ evidence.posted_at|when }} · <a href="{{ evidence.url }}" target="_blank" rel="noopener noreferrer">View source post ↗</a></span>{% endfor %}</div>
+  {% elif not campaign.is_controlled_test %}<p class="help">No posts found. A bio alone can support a general hello, not a comment about their project.</p>{% endif %}
+
+  {% if campaign.archived_at %}
+    <div class="person-actions"><span class="tag grey">{{ row.link.review_state|label }}</span>{% if row.link.review_state == 'shortlisted' %}<a class="button secondary" href="/campaigns/{{ campaign.id }}/candidates/{{ row.candidate.id }}/draft">View message history</a>{% endif %}</div>
+  {% else %}
+  <form class="person-actions" method="post" action="/campaigns/{{ campaign.id }}/candidates/{{ row.candidate.id }}/review"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="next" value="{{ here }}">
+    {% if row.link.review_state == 'shortlisted' %}
+      <a class="button" href="/campaigns/{{ campaign.id }}/candidates/{{ row.candidate.id }}/draft">{{ 'Open conversation →' if row.message == 'sent' else 'Write message →' }}</a>
+      <button class="button ghost" name="state" value="unreviewed" type="submit">Undo</button>
+    {% elif row.link.review_state == 'dismissed' %}
+      <span class="tag grey">Skipped</span><button class="button ghost" name="state" value="unreviewed" type="submit">Undo</button>
+    {% else %}
+      <button class="button" name="state" value="shortlisted" type="submit">✓ Contact</button>
+      <button class="button secondary" name="state" value="dismissed" type="submit">Skip</button>
+    {% endif %}
+  </form>
+  {% endif %}
+</article>
+{% else %}
+<section class="empty"><p class="muted">{% if filter == 'unreviewed' %}Everyone is reviewed. <a href="?state=shortlisted">See who you chose to contact →</a>{% elif filter == 'shortlisted' %}No one chosen yet. <a href="?state=unreviewed">Review people →</a>{% else %}Nobody here. <a href="?state=all">Show all</a>{% endif %}</p></section>
+{% endfor %}
 {% endif %}
-{% if runs %}<details class="panel"><summary>Discovery history (latest 10)</summary>{% for run in runs %}<p class="run-note"><strong>#{{ run.id }} · {{ run.status|label }} · {{ run.created_at.strftime('%d %b %H:%M') }} UTC</strong><br>{{ run.summary }}</p>{% endfor %}</details>{% endif %}
+{% if not campaign.archived_at %}<form method="post" action="/campaigns/{{ campaign.id }}/archive" style="margin-top:24px"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="archive"><button class="button ghost" type="submit">Archive this campaign</button> <span class="help">Hides it from the list. Nothing is deleted.</span></form>{% endif %}
+{% if runs %}<details class="panel"><summary>Search history</summary>{% for run in runs %}<p><strong>#{{ run.id }} · {{ run.status|label }} · {{ run.created_at.strftime('%d %b %H:%M') }} UTC</strong><br><span class="help">{{ run.summary }}</span></p>{% endfor %}</details>{% endif %}
 {% endblock %}

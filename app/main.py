@@ -1,10 +1,13 @@
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
+import base64
+import hashlib
 import json
 import secrets
 import time
+from urllib.parse import urlencode
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -13,33 +16,42 @@ from sqlalchemy.exc import IntegrityError
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from app.auth import authenticate, change_password, create_user, user_count
 from app.config import ROOT, load_settings
+from app.direct import ConnectedSessions
 from app.controlled_test import create_controlled_campaign, normalize_test_form
 from app.attention import attention_items
 from app.chat import ChatError, ChatSessions, XChatBackend
 from app.database import make_engine, migrate, session_factory
-from app.discovery import apply_screening, discovery_summary, load_campaign_candidates, normalize_source, save_results, screen_discovered
+from app.discovery import apply_screening, discovery_summary, load_campaign_candidates, normalize_source, save_results, screen_discovered, skipped_screening
 from app.drafting import DraftConflict, decide_draft, save_draft
 from app.generation import generate_draft, save_suggestion
 from app.inbox import sync_conversation, tracking_status
-from app.llm import LLMClient, UNKNOWN_LABELS
-from app.models import utcnow, Campaign, CampaignCandidate, Candidate, ChatEvent, ContactPermission, ControlledTestSend, Conversation, ConversationSetup, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt, SyncRun
+from app.llm import DM_INVITATION, LLMClient, UNKNOWN_LABELS
+from app.models import utcnow, User, Campaign, CampaignCandidate, Candidate, ChatEvent, ContactPermission, ControlledTestSend, Conversation, ConversationSetup, DiscoveryRun, Draft, Evidence, GenerationRun, PermissionEvent, SendAttempt, SyncRun
 from app.sending import SendBlocked, body_digest, record_permission, send_approved
 from app.x_client import XApiError, XClient
 from app.resolution import resolve_denied_setup
 
 
 APPROVAL_MINUTES = 60
+X_SCOPES = 'tweet.read users.read dm.read dm.write offline.access'
+PUBLIC_PATHS = ('/login', '/health', '/static/')
+
+
+class LoginRequired(Exception):
+    def __init__(self, target):
+        self.target = target
 # Standing, revocable approvals for repetitive non-sending actions. Sending a
 # message is never covered: it always needs its own typed confirmation.
 APPROVAL_SCOPES = {
-    'x_reads': {'title': 'X API reads',
+    'x_reads': {'title': 'Reading from X',
         'detail': 'Covers bounded discovery runs, Chat unlock reads with one existing-key recovery attempt, '
                   'conversation syncs (storing verified private messages in the local database, never shared with AI) '
                   'and controlled-test handle lookups. Each uses your X API credits.'},
-    'ai_share': {'title': 'AI drafting',
-        'detail': 'Covers sharing the displayed public profile, public posts, campaign audience and proposed message '
-                  'with your configured AI provider, up to 5 model calls per generation, using API credits.'},
+    'ai_share': {'title': 'Using AI',
+        'detail': 'Covers sharing public profiles, public posts and the campaign description with the AI provider '
+                  'for screening and message drafts (up to 5 model calls per draft), using API credits.'},
 }
 
 
@@ -103,6 +115,10 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     @asynccontextmanager
     async def lifespan(app):
         migrate(engine)
+        if settings.hosted and settings.admin_username and settings.admin_password:
+            with sessions.begin() as db:
+                if user_count(db) == 0:
+                    create_user(db, settings.admin_username, settings.admin_password, must_change=True)
         with sessions.begin() as db:
             db.execute(update(SyncRun).where(SyncRun.status == 'running').values(
                 status='interrupted', summary='App stopped during sync. Saved pages and cursor were kept; no automatic retry was made.'))
@@ -117,16 +133,41 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             chat_manager.lock()
             engine.dispose()
 
-    app = FastAPI(title='GenAI Fund Outreach', lifespan=lifespan)
+    def require_login(request: Request):
+        """Hosted mode: every page needs an app login; a temporary password must be changed first."""
+        if not settings.hosted:
+            return
+        path = request.url.path
+        if path.startswith(PUBLIC_PATHS):
+            return
+        user_id = request.session.get('user_id')
+        with sessions() as db:
+            user = db.get(User, user_id) if user_id else None
+        if user is None:
+            request.session.pop('user_id', None)
+            raise LoginRequired('/login?' + urlencode({'next': safe_next(path)}))
+        if user.must_change_password and path not in ('/account/password', '/logout'):
+            raise LoginRequired('/account/password')
+        request.state.user = user
+
+    app = FastAPI(title='GenAI Fund Outreach', lifespan=lifespan, dependencies=[Depends(require_login)])
     app.state.settings = settings
     app.state.sessions = sessions
     app.state.x_client = x_client or XClient(settings)
     app.state.llm_client = llm_client or LLMClient(settings)
-    chat_manager = chat_sessions or ChatSessions(lambda pin: XChatBackend.recover(settings, app.state.x_client, pin))
+    if chat_sessions is not None:
+        chat_manager = chat_sessions
+    elif settings.hosted:
+        chat_manager = ConnectedSessions(settings, app.state.x_client)
+    else:
+        chat_manager = ChatSessions(lambda pin: XChatBackend.recover(settings, app.state.x_client, pin))
     app.state.chat_sessions = chat_manager
-    app.add_middleware(SessionMiddleware, secret_key=settings.session_secret(), same_site='strict',
-                       session_cookie='outreach_session')
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost', 'testserver'])
+    direct_mode = isinstance(chat_manager, ConnectedSessions)
+    # 'lax' lets the session cookie come back with X's OAuth redirect; forms still need the CSRF token.
+    app.add_middleware(SessionMiddleware, secret_key=settings.session_secret(), same_site='lax',
+                       session_cookie='outreach_session', https_only=settings.secure_cookies,
+                       max_age=12 * 3600 if settings.hosted else 14 * 24 * 3600)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     app.mount('/static', StaticFiles(directory=ROOT / 'app' / 'static'), name='static')
     templates = Jinja2Templates(directory=ROOT / 'app' / 'templates')
     templates.env.globals['research_gap_labels'] = UNKNOWN_LABELS
@@ -134,6 +175,9 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     templates.env.filters['when'] = format_timestamp
     templates.env.globals['approval_scopes'] = APPROVAL_SCOPES
     templates.env.globals['approval_minutes'] = APPROVAL_MINUTES
+    templates.env.globals['hosted'] = settings.hosted
+    templates.env.globals['direct_mode'] = direct_mode
+    templates.env.globals['default_invitation'] = DM_INVITATION
     # Approvals are tied to this app process, so a restart always clears them.
     boot_id = secrets.token_hex(16)
     busy_campaigns = set()
@@ -156,7 +200,15 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         response = await call_next(request)
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Referrer-Policy'] = 'same-origin'
+        response.headers['X-Frame-Options'] = 'DENY'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        if settings.secure_cookies:
+            response.headers['Strict-Transport-Security'] = 'max-age=31536000'
         return response
+
+    @app.exception_handler(LoginRequired)
+    async def login_redirect(request, exc):
+        return RedirectResponse(exc.target, status_code=303)
 
     def chat_owner(request):
         if 'chat_owner' not in request.session:
@@ -183,7 +235,10 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             request.session['csrf'] = secrets.token_urlsafe(32)
         chat_owner(request)
         return templates.TemplateResponse(request=request, name=template, context={
-            'csrf': request.session['csrf'], 'approvals': approvals(request), **(context or {})}, status_code=status)
+            'csrf': request.session['csrf'], 'approvals': approvals(request),
+            'current_user': getattr(request.state, 'user', None),
+            'x_status': chat_manager.status(chat_owner(request)) if direct_mode else None,
+            **(context or {})}, status_code=status)
 
     async def checked_form(request):
         form = await request.form()
@@ -201,6 +256,122 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     def health():
         return {'status': 'ok'}
 
+    # ---- App login (hosted mode) ----
+    @app.get('/login')
+    def login_page(request: Request):
+        if not settings.hosted:
+            return RedirectResponse('/', status_code=303)
+        with sessions() as db:
+            has_users = user_count(db) > 0
+        return render(request, 'login.html', {'error': None, 'username': '', 'has_users': has_users,
+                                              'next': safe_next(request.query_params.get('next'))})
+
+    @app.post('/login')
+    async def login(request: Request):
+        form = await checked_form(request)
+        username, password = str(form.get('username', '')), str(form.get('password', ''))
+        target = safe_next(form.get('next'))
+        from starlette.concurrency import run_in_threadpool
+
+        def attempt():
+            with sessions.begin() as db:
+                user, error = authenticate(db, username, password)
+                return (user.id if user else None), error
+        user_id, error = await run_in_threadpool(attempt)
+        if error:
+            return render(request, 'login.html', {'error': error, 'username': username, 'has_users': True,
+                                                  'next': target}, 401)
+        # New session on sign in: drop anything set before authentication.
+        request.session.clear()
+        request.session['user_id'] = user_id
+        return RedirectResponse(target, status_code=303)
+
+    @app.post('/logout')
+    async def logout(request: Request):
+        await checked_form(request)
+        request.session.clear()
+        return RedirectResponse('/login' if settings.hosted else '/', status_code=303)
+
+    @app.get('/account/password')
+    def password_page(request: Request):
+        if not settings.hosted:
+            return RedirectResponse('/settings', status_code=303)
+        return render(request, 'password.html', {'error': None})
+
+    @app.post('/account/password')
+    async def password_change(request: Request):
+        form = await checked_form(request)
+        user = getattr(request.state, 'user', None)
+        if user is None:
+            return RedirectResponse('/login', status_code=303)
+        from starlette.concurrency import run_in_threadpool
+
+        def apply():
+            with sessions.begin() as db:
+                change_password(db, user.id, str(form.get('current', '')), str(form.get('new', '')),
+                                str(form.get('confirm', '')))
+        try:
+            await run_in_threadpool(apply)
+        except ValueError as exc:
+            return render(request, 'password.html', {'error': str(exc)}, 422)
+        return RedirectResponse('/?welcome=1', status_code=303)
+
+    # ---- Connect X from the browser (OAuth 2.0 with PKCE) ----
+    @app.post('/auth/x/connect')
+    async def connect_x(request: Request):
+        await checked_form(request)
+        if not settings.oauth_configured:
+            raise HTTPException(422, 'X app credentials are missing. Ask the app owner to set X_CLIENT_ID and X_CLIENT_SECRET.')
+        state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
+        request.session['x_oauth'] = {'state': state, 'verifier': verifier, 'at': time.time()}
+        params = {'response_type': 'code', 'client_id': settings.client_id, 'redirect_uri': settings.redirect_uri,
+                  'scope': X_SCOPES, 'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256'}
+        return RedirectResponse('https://x.com/i/oauth2/authorize?' + urlencode(params), status_code=303)
+
+    @app.get('/auth/x/callback')
+    async def x_callback(request: Request):
+        pending = request.session.pop('x_oauth', None)
+        state = request.query_params.get('state', '')
+        if (not isinstance(pending, dict) or not state or time.time() - pending.get('at', 0) > 600
+                or not secrets.compare_digest(str(pending.get('state', '')), state)):
+            raise HTTPException(400, 'This X sign in link expired or did not start here. Click Connect X again.')
+        if request.query_params.get('error') or not request.query_params.get('code'):
+            raise HTTPException(400, 'X sign in was cancelled. Nothing was connected. Click Connect X to try again.')
+        from starlette.concurrency import run_in_threadpool
+
+        def finish():
+            app.state.x_client.exchange_code(request.query_params['code'], pending['verifier'])
+            account = app.state.x_client.whoami()
+            remember_account(account)
+            return account
+        try:
+            await run_in_threadpool(finish)
+        except XApiError as exc:
+            raise HTTPException(502, str(exc)) from None
+        chat_manager.lock()
+        return RedirectResponse('/settings?connected=1', status_code=303)
+
+    @app.post('/auth/x/disconnect')
+    async def disconnect_x(request: Request):
+        await checked_form(request)
+        chat_manager.lock()
+        app.state.x_client.disconnect()
+        return RedirectResponse('/settings?disconnected=1', status_code=303)
+
+    def remember_account(account):
+        settings.data_dir.mkdir(parents=True, exist_ok=True)
+        temporary = settings.account_path.with_suffix('.tmp')
+        temporary.write_text(json.dumps(account), encoding='utf-8')
+        temporary.replace(settings.account_path)
+
+    def connected_account():
+        try:
+            data = json.loads(settings.account_path.read_text(encoding='utf-8'))
+            return data if isinstance(data, dict) and settings.token_path.is_file() else None
+        except (OSError, ValueError):
+            return None
+
     @app.get('/')
     def home(request: Request):
         with sessions() as db:
@@ -208,12 +379,35 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             count = db.scalar(select(func.count()).select_from(Candidate))
             chat = chat_manager.status(chat_owner(request))
             attention = attention_items(db, chat['sender_id'] if chat['unlocked'] else None)
+            shortlisted = db.scalar(select(func.count()).select_from(CampaignCandidate)
+                                    .where(CampaignCandidate.review_state == 'shortlisted')) or 0
+            approved = db.scalar(select(func.count()).select_from(Draft).where(Draft.status == 'approved')) or 0
+            sent = db.scalar(select(func.count()).select_from(SendAttempt).where(SendAttempt.status == 'accepted')) or 0
+            per_campaign = dict(db.execute(select(CampaignCandidate.campaign_id, func.count())
+                                           .group_by(CampaignCandidate.campaign_id)).all())
         active = [campaign for campaign in campaigns if not campaign.archived_at]
         archived = sorted((campaign for campaign in campaigns if campaign.archived_at),
                           key=lambda campaign: campaign.archived_at, reverse=True)
+        connected = chat['unlocked'] if direct_mode else settings.token_path.is_file()
+        real = [campaign for campaign in active if not campaign.is_controlled_test]
+        first = real[0] if real else None
+        steps = [
+            {'label': 'Connect your X account', 'done': connected, 'href': '/settings#x',
+             'action': 'Connect X'},
+            {'label': 'Create a campaign', 'done': bool(real), 'href': '/campaigns/new', 'action': 'New campaign'},
+            {'label': 'Find people', 'done': count > 0,
+             'href': f'/campaigns/{first.id}' if first else '/campaigns/new', 'action': 'Find people'},
+            {'label': 'Pick who to contact', 'done': shortlisted > 0,
+             'href': f'/campaigns/{first.id}?state=unreviewed' if first else '/campaigns/new', 'action': 'Review people'},
+            {'label': 'Write and approve a message', 'done': approved > 0 or sent > 0,
+             'href': f'/campaigns/{first.id}?state=shortlisted' if first else '/campaigns/new', 'action': 'Write message'},
+            {'label': 'Send it', 'done': sent > 0,
+             'href': f'/campaigns/{first.id}?state=shortlisted' if first else '/campaigns/new', 'action': 'Send'},
+        ]
+        next_step = next((step for step in steps if not step['done']), None)
         return render(request, 'home.html', {'campaigns': active, 'archived': archived, 'candidate_count': count,
-            'attention': attention, 'chat': chat,
-            'token_saved': settings.token_path.is_file()})
+            'attention': attention, 'chat': chat, 'steps': steps, 'next_step': next_step,
+            'people_per_campaign': per_campaign, 'token_saved': settings.token_path.is_file()})
 
     @app.post('/approvals')
     async def grant_approval(request: Request):
@@ -244,7 +438,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     def connection_settings(request: Request):
         return render(request, 'settings.html', {'oauth_configured': settings.oauth_configured,
             'token_saved': settings.token_path.is_file(), 'llm_configured': settings.llm_configured,
-            'llm_model': settings.llm_model, 'chat': chat_manager.status(chat_owner(request))})
+            'llm_model': settings.llm_model, 'chat': chat_manager.status(chat_owner(request)),
+            'account': connected_account(), 'redirect_uri': settings.redirect_uri})
 
     @app.post('/chat/unlock')
     async def unlock_chat(request: Request):
@@ -344,7 +539,17 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             'permission': permission, 'campaign_links': links,
             # A DM request can become a Chat conversation after acceptance.
             # Its replies may be absent from the legacy DM history endpoint.
-            'default_source': 'chat'})
+            'default_source': 'chat' if chat_history_available() else 'dm'})
+
+    def chat_history_available():
+        if not direct_mode:
+            return True
+        try:
+            from app.chat import load_sdk
+            load_sdk(settings)
+            return True
+        except ChatError:
+            return False
 
     @app.post('/inbox/{recipient_id}/sync')
     async def conversation_sync(request: Request, recipient_id: str):
@@ -364,10 +569,12 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     @app.post('/campaigns')
     async def create_campaign(request: Request):
         form = await checked_form(request)
-        values = {key: str(form.get(key, '')).strip() for key in ('name', 'segment', 'source_type', 'source_value')}
+        values = {key: str(form.get(key, '')).strip() for key in
+                  ('name', 'segment', 'source_type', 'source_value', 'goal', 'call_to_action')}
         try:
             if not 1 <= len(values['name']) <= 100 or not 1 <= len(values['segment']) <= 1500:
                 raise ValueError('Campaign name must be 1–100 characters and audience 1–1500 characters.')
+            values['goal'], values['call_to_action'] = check_goal(values['goal'], values['call_to_action'])
             values['source_value'] = normalize_source(values['source_type'], values['source_value'])
         except ValueError as exc:
             return render(request, 'campaign_form.html', {'values': values, 'error': str(exc)}, 422)
@@ -377,6 +584,35 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             db.flush()
             campaign_id = campaign.id
         return RedirectResponse(f'/campaigns/{campaign_id}', status_code=303)
+
+    def check_goal(goal, call_to_action):
+        goal = ' '.join(goal.split())
+        call_to_action = ' '.join(call_to_action.split())
+        if len(goal) > 500:
+            raise ValueError('Keep the goal under 500 characters.')
+        if call_to_action and not 10 <= len(call_to_action) <= 300:
+            raise ValueError('The closing line should be 10 to 300 characters, or empty to use the default.')
+        if any(ord(c) < 32 for c in goal + call_to_action):
+            raise ValueError('Remove special control characters from the goal or closing line.')
+        return goal, call_to_action
+
+    @app.post('/campaigns/{campaign_id}/details')
+    async def update_campaign(request: Request, campaign_id: int):
+        form = await checked_form(request)
+        ensure_active(campaign_id)
+        try:
+            goal, call_to_action = check_goal(str(form.get('goal', '')), str(form.get('call_to_action', '')))
+            segment = str(form.get('segment', '')).strip()
+            if not 1 <= len(segment) <= 1500:
+                raise ValueError('Describe who you are looking for in 1 to 1500 characters.')
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        with sessions.begin() as db:
+            campaign = db.get(Campaign, campaign_id)
+            if not campaign:
+                raise HTTPException(404, 'Campaign not found.')
+            campaign.goal, campaign.call_to_action, campaign.segment = goal, call_to_action, segment
+        return RedirectResponse(f'/campaigns/{campaign_id}?saved=1', status_code=303)
 
     @app.get('/campaigns/{campaign_id}')
     def campaign_detail(request: Request, campaign_id: int):
@@ -393,7 +629,21 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             sort_candidates(rows)
             runs = db.scalars(select(DiscoveryRun).where(DiscoveryRun.campaign_id == campaign_id)
                              .order_by(DiscoveryRun.id.desc()).limit(10)).all()
-        return render(request, 'campaign.html', {'campaign': campaign, 'rows': rows, 'runs': runs,
+            # Message status per person, so the list shows what to do next.
+            drafts = {draft.candidate_id: draft.status for draft in db.scalars(select(Draft).where(
+                Draft.campaign_id == campaign_id, Draft.status != 'superseded'))}
+            sends = {}
+            for attempt in db.scalars(select(SendAttempt).where(SendAttempt.recipient_id.in_(
+                    [row['link'].candidate_id for row in rows] or ['']))):
+                sends[attempt.recipient_id] = attempt.status
+            for row in rows:
+                cid = row['link'].candidate_id
+                send = sends.get(cid)
+                row['message'] = ('sent' if send == 'accepted' else 'check' if send in ('unknown', 'blocked')
+                                  else drafts.get(cid))
+        counts = {key: sum(1 for row in rows if row['link'].review_state == key)
+                  for key in ('unreviewed', 'shortlisted', 'dismissed')}
+        return render(request, 'campaign.html', {'campaign': campaign, 'rows': rows, 'runs': runs, 'counts': counts,
             'llm_configured': settings.llm_configured, 'llm_model': settings.llm_model})
 
     @app.post('/campaigns/{campaign_id}/archive')
@@ -418,14 +668,16 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         ensure_active(campaign_id)
         if not confirmed(request, form, 'confirm_paid', 'x_reads'):
             raise HTTPException(422, 'Confirm API usage before starting discovery.')
+        # Public profiles go to the AI provider only with the AI approval or its checkbox.
+        screen = settings.llm_configured and confirmed(request, form, 'confirm_ai_screen', 'ai_share')
         # Synchronous work is delegated to a thread below; requests do not block
         # FastAPI's event loop while X responds.
         from starlette.concurrency import run_in_threadpool
         with campaign_operation(campaign_id):
-            await run_in_threadpool(run_discovery, campaign_id)
+            await run_in_threadpool(run_discovery, campaign_id, screen)
         return RedirectResponse(f'/campaigns/{campaign_id}', status_code=303)
 
-    def run_discovery(campaign_id):
+    def run_discovery(campaign_id, screen=True):
         with sessions() as db:
             campaign = db.get(Campaign, campaign_id)
             if not campaign:
@@ -445,7 +697,10 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             users, posts = app.state.x_client.discover(source_type, source_value)
             with sessions.begin() as db:
                 discovered = save_results(db, campaign_id, users, posts)
-            assessments, stats = screen_discovered(app.state.llm_client, segment, discovered)
+            if screen or not settings.llm_configured:
+                assessments, stats = screen_discovered(app.state.llm_client, segment, discovered)
+            else:
+                assessments, stats = skipped_screening(discovered)
             with sessions.begin() as db:
                 apply_screening(db, campaign_id, assessments)
                 run = db.get(DiscoveryRun, run_id)
@@ -460,10 +715,12 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
 
     @app.post('/campaigns/{campaign_id}/rescreen')
     async def rescreen_campaign(request: Request, campaign_id: int):
-        await checked_form(request)
+        form = await checked_form(request)
         ensure_active(campaign_id)
         if not settings.llm_configured:
-            raise HTTPException(422, 'Configure LLM_API_KEY and LLM_MODEL locally before AI screening.')
+            raise HTTPException(422, 'AI is not set up. Ask the app owner to set LLM_API_KEY and LLM_MODEL.')
+        if not confirmed(request, form, 'confirm_ai', 'ai_share'):
+            raise HTTPException(422, 'Approve sharing public profiles with the AI provider before screening.')
         from starlette.concurrency import run_in_threadpool
         with campaign_operation(campaign_id):
             stats = await run_in_threadpool(run_rescreen, campaign_id)
@@ -484,7 +741,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             saved = load_campaign_candidates(db, campaign_id)
         assessments, stats = screen_discovered(app.state.llm_client, segment, saved)
         with sessions.begin() as db:
-            apply_screening(db, campaign_id, assessments)
+            # A failed call this time never erases an earlier successful AI label.
+            apply_screening(db, campaign_id, assessments, keep_ids=stats.get('failed_ids', ()))
         return stats
 
     @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/review')
@@ -503,7 +761,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
                 db.execute(update(Draft).where(Draft.campaign_id == campaign_id,
                     Draft.candidate_id == candidate_id, Draft.status == 'approved')
                     .values(status='draft', decided_at=None))
-        return RedirectResponse(f'/campaigns/{campaign_id}', status_code=303)
+        target = safe_next(form.get('next')) if form.get('next') else f'/campaigns/{campaign_id}'
+        return RedirectResponse(target, status_code=303)
 
     def ensure_active(campaign_id):
         """Archived campaigns are read-only: no discovery, review, drafting, generation or sending."""

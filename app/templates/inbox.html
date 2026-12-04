@@ -1,7 +1,18 @@
 {% extends "base.html" %}
 {% block title %}Inbox & replies{% endblock %}
-{% block content %}<h1>Inbox &amp; replies</h1><p class="lead">Track conversations with stored candidates. Sync is manual; opening this page makes no X requests.</p>
-{% if not chat.unlocked %}<section class="empty"><div class="empty-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div><h2>Chat is locked.</h2><p>Unlock your sender account to view private conversation history and replies.<br>Unlocking lasts up to 10 minutes in this browser.</p><a class="button" href="/settings#chat">Unlock Chat in Settings</a></section>
-{% else %}<p class="notice">Sender account: {{ chat.sender_id }}. Incoming messages are never sent to AI. This list shows up to 100 stored candidates, not your full X inbox.</p>
-<section class="panel">{% for row in rows %}<article class="candidate"><div class="row"><h3><a href="/inbox/{{ row.candidate.id }}">@{{ row.candidate.username }}</a></h3><span class="tag">{{ row.tracking.status|label }}</span></div><p>Sync: {{ (row.conversation.sync_status if row.conversation else 'never')|label }} · Contact permission: {{ (row.permission.status if row.permission else 'unknown')|label }}</p><a href="/inbox/{{ row.candidate.id }}">Open conversation</a></article>{% else %}<p>No candidates stored yet. Discover people in a campaign first.</p>{% endfor %}</section>{% endif %}
+{% block content %}<span class="eyebrow">Inbox</span><h1>Inbox &amp; replies</h1>
+<p class="lead">Everyone you found, with their message status. Opening this page costs nothing; checking for replies reads from X.</p>
+{% if not chat.unlocked %}
+<section class="empty"><div class="empty-icon">✉</div>
+{% if direct_mode %}<h2>Connect X first</h2><p>Replies are read from the X account you connect.</p><a class="button" href="/settings#x">Connect X</a>
+{% else %}<h2>Chat is locked.</h2><p>Unlock your sender account to view private conversation history and replies.<br>Unlocking lasts up to 10 minutes in this browser.</p><a class="button" href="/settings#chat">Unlock Chat in Settings</a>{% endif %}
+</section>
+{% else %}
+<section class="panel">{% for row in rows %}
+  <div class="list-row"><div><a href="/inbox/{{ row.candidate.id }}"><strong>@{{ row.candidate.username }}</strong></a> <span class="help">{{ row.candidate.name }}</span><br>
+  <span class="help">Last checked: {{ (row.conversation.sync_status if row.conversation else 'never')|label }} · Contact: {{ (row.permission.status if row.permission else 'unknown')|label }}</span></div>
+  <span class="tag {{ 'good' if row.tracking.status == 'replied' else ('pending' if row.tracking.status in ['awaiting_reply', 'sent'] else 'grey') }}">{{ row.tracking.status|label }}</span></div>
+{% else %}<p class="muted">Nobody yet. Find people in a campaign first.</p>{% endfor %}</section>
+<p class="help">Shows up to 100 people found by this app, not your whole X inbox. Private messages are never sent to AI.</p>
+{% endif %}
 {% endblock %}

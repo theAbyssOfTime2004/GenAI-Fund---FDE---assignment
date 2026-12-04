@@ -1,25 +1,25 @@
-{# "Needs attention" dashboard panel. Built from local records only; never shows private message text. #}
+{# "Needs attention": built from local records only; never shows private message text. #}
 {% set total = attention.blocked|length + attention.reply_count + attention.next|length %}
 <section class="attention" aria-labelledby="attention-title">
   <div class="attention-head">
-    <h2 id="attention-title">Needs attention</h2>
-    <span class="tag{% if attention.blocked %} pending{% endif %}">{{ total }} item{{ '' if total == 1 else 's' }}</span>
+    <h2 id="attention-title">Needs your attention</h2>
+    <span class="tag{% if attention.blocked %} bad{% elif not total %} grey{% endif %}">{{ total }}</span>
   </div>
-  {% if not chat.unlocked %}<p class="muted"><a href="/settings#chat">Unlock Chat</a> to check replies and approved messages for the current sender. Unknown send outcomes are listed for every sender.</p>{% endif %}
+  {% if not chat.unlocked %}<p class="help">{% if direct_mode %}<a href="/settings#x">Connect X</a> to see replies and messages ready to send.{% else %}<a href="/settings#chat">Unlock Chat</a> to see replies and approved messages for the current sender.{% endif %}</p>{% endif %}
   {% if not total %}
-  <p class="muted attention-empty">{{ 'Nothing needs your attention.' if chat.unlocked else 'No campaign decisions waiting.' }} Unknown send outcomes, replies, drafts to review and approved messages appear here.</p>
+  <p class="muted attention-empty">{{ 'Nothing needs your attention.' if chat.unlocked else 'No campaign decisions waiting.' }} Replies, messages to approve and problems show up here.</p>
   {% else %}
-  {% for key, title, tone in [('blocked', 'Blocked or failed', 'error'), ('replies', 'Replies waiting for you', 'reply'), ('next', 'Next decisions', 'next')] %}
+  {% for key, title, tone in [('blocked', 'Problems', 'error'), ('replies', 'New replies', 'reply'), ('next', 'Your next decisions', 'next')] %}
     {% set items = attention[key] %}
     {% if items %}
     <div class="attention-group {{ tone }}">
       <h3>{{ title }} <span>{{ items|length }}</span></h3>
       <ul>
-      {% for item in items[:6] %}
+      {% for item in items[:5] %}
         <li><a href="{{ item.href }}"><strong>{{ item.title }}</strong><span>{{ item.detail }}</span></a></li>
       {% endfor %}
       </ul>
-      {% if items|length > 6 %}<p class="muted">and {{ items|length - 6 }} more.</p>{% endif %}
+      {% if items|length > 5 %}<p class="help">and {{ items|length - 5 }} more.</p>{% endif %}
     </div>
     {% endif %}
   {% endfor %}

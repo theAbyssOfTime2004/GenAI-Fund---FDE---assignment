@@ -312,7 +312,7 @@ class GenerationTests(unittest.TestCase):
             body = json.loads(request.content)
             self.assertEqual(body['model'], 'mlx-community/Qwen3.8-27B-4bit')
             self.assertEqual(body['max_tokens'], 1200)
-            self.assertEqual(body['max_completion_tokens'], 1200)
+            self.assertNotIn('max_completion_tokens', body)  # local servers read max_tokens
             self.assertEqual(body['response_format'], {'type': 'json_object'})
             self.assertEqual(len(body['messages']), 2)
             self.assertEqual(request.url.path, '/v1/chat/completions')

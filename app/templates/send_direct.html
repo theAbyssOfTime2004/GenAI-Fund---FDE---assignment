@@ -1,0 +1,66 @@
+{# Hosted mode: contact reason + send through the X Direct Messages API. #}
+{% set previous = attempts|selectattr('sender_id', 'equalto', chat.sender_id)|list if chat.unlocked else [] %}
+{% set test_previous = test_attempts|selectattr('sender_id', 'equalto', chat.sender_id)|list if chat.unlocked else [] %}
+{% set test_used = (previous + test_previous)|selectattr('draft_id', 'equalto', draft.id)|list if draft else [] %}
+{% set any_unknown = (previous + test_previous)|selectattr('status', 'equalto', 'unknown')|list %}
+{% set sent_ok = (previous + test_previous)|selectattr('status', 'equalto', 'accepted')|list %}
+{% set allowed = ['consented'] if campaign.is_controlled_test else ['consented', 'first_outreach'] %}
+{% set has_basis = permission and permission.status in allowed %}
+{% set approved = draft and draft.status == 'approved' %}
+<section class="panel" id="send">
+  {% if not chat.unlocked %}
+  <div class="stepbox active"><h3><span class="stepnum">3</span> Connect X to send</h3>
+    <p>Messages are sent from the X account you connect. <a class="button" href="/settings#x">Connect X</a></p></div>
+  {% else %}
+
+  <div class="stepbox {{ 'done' if has_basis else ('active' if approved else '') }}" id="basis">
+    <h3><span class="stepnum">{{ '✓' if has_basis else '3' }}</span> Why can you contact this person?</h3>
+    {% if has_basis %}<p class="help"><strong>{{ {'consented': 'They agreed' if not campaign.is_controlled_test else 'My own test account', 'first_outreach': 'First introduction (one message only)'}[permission.status] }}</strong> · {{ permission.evidence }}</p>
+    {% elif permission and permission.status in ['opted_out', 'already_contacted'] %}<p class="notice error"><strong>{{ permission.status|label }}.</strong> Sending is blocked for this person. {{ permission.evidence }}</p>{% endif %}
+    <details {% if not has_basis and approved %}open{% endif %}><summary>{{ 'Change' if permission else 'Choose a reason' }}</summary>
+    <form method="post" action="/campaigns/{{ campaign.id }}/candidates/{{ candidate.id }}/permission"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="sender_id" value="{{ chat.sender_id }}">
+      {% if not campaign.is_controlled_test %}<label class="choice"><input type="radio" name="status" value="first_outreach" {% if not permission or permission.status in ['unknown', 'first_outreach'] %}checked{% endif %}><span>First introduction<small>You read their public posts and want to send one personal hello. Only one message, never repeated.</small></span></label>{% endif %}
+      <label class="choice"><input type="radio" name="status" value="consented" {% if campaign.is_controlled_test or (permission and permission.status == 'consented') %}checked{% endif %}><span>{{ 'This is my own test account' if campaign.is_controlled_test else 'They agreed to hear from us' }}<small>{{ 'You own both accounts.' if campaign.is_controlled_test else 'For example, they said yes at an event or by email.' }}</small></span></label>
+      <label class="choice"><input type="radio" name="status" value="opted_out" {% if permission and permission.status == 'opted_out' %}checked{% endif %}><span>They asked not to be contacted<small>Blocks this person for good.</small></span></label>
+      <label class="choice"><input type="radio" name="status" value="already_contacted" {% if permission and permission.status == 'already_contacted' %}checked{% endif %}><span>Already contacted outside this app<small>Blocks sending from this app.</small></span></label>
+      <label for="permission-evidence">Short note: why this person, or how they agreed</label>
+      <textarea id="permission-evidence" name="evidence" minlength="10" maxlength="1500" required>{{ permission.evidence if permission else (campaign.test_attestation if campaign.is_controlled_test else 'First introduction. Their public profile and posts match: ' ~ campaign.segment[:200]) }}</textarea>
+      <button class="button secondary" type="submit">Save reason</button>
+    </form></details>
+  </div>
+
+  <div class="stepbox {{ 'done' if sent_ok and not (campaign.is_controlled_test and approved and not test_used) else ('active' if approved and has_basis else '') }}">
+    <h3><span class="stepnum">{{ '✓' if sent_ok and not (campaign.is_controlled_test and approved and not test_used) else '4' }}</span> Send</h3>
+    {% if any_unknown %}
+      <p class="notice error"><strong>We could not confirm an earlier send.</strong> Open X and check whether the message arrived. To avoid a double message, this app will not send again to this person.</p>
+    {% elif approved and has_basis and link.review_state == 'shortlisted' and ((campaign.is_controlled_test and not test_used) or (not campaign.is_controlled_test and not previous)) and not campaign.archived_at %}
+      <div class="recipient"><span class="avatar">{{ (candidate.name or candidate.username)[:1]|upper }}</span><div><strong>{{ candidate.name or candidate.username }}</strong><br><span class="help">@{{ candidate.username }} · from @{{ chat.username or chat.sender_id }}</span></div></div>
+      <blockquote>{{ draft.body }}</blockquote>
+      <form method="post" action="/campaigns/{{ campaign.id }}/candidates/{{ candidate.id }}/send"><input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="sender_id" value="{{ chat.sender_id }}"><input type="hidden" name="draft_id" value="{{ draft.id }}"><input type="hidden" name="body_digest" value="{{ body_digest }}">
+        <input type="hidden" name="confirm_send" value="{{ 'TEST TO' if campaign.is_controlled_test else 'SEND TO' }} {{ candidate.id }}">
+        <input type="hidden" name="delivery_route" value="dm"><input type="hidden" name="allow_unencrypted" value="yes">
+        <label class="checkbox"><input type="checkbox" name="{{ 'confirm_controlled' if campaign.is_controlled_test else 'confirm_paid' }}" value="yes" required><span>I checked the person and the message above. Send it once as a normal X Direct Message (not end to end encrypted). Uses X credits.</span></label>
+        <div class="actions"><button class="button big" type="submit">Send to @{{ candidate.username }}</button></div>
+      </form>
+      <p class="help">If they don't follow you, it lands in their <strong>Message requests</strong>. They must accept it to reply.</p>
+    {% elif sent_ok %}
+      <p class="notice ok"><strong>✓ Sent.</strong> X accepted the message. It may sit in their Message requests until they accept it. <a href="/inbox/{{ candidate.id }}">Check for replies →</a></p>
+      {% if campaign.is_controlled_test %}<p class="help">To test again, change the message, save and approve it.</p>{% endif %}
+    {% elif previous %}
+      <p class="notice warn">This person already has a send on record, so the app will not message them again.</p>
+    {% else %}
+      <p class="help">{% if not approved %}Approve a message first.{% elif not has_basis %}Choose a reason above first.{% else %}Not available.{% endif %}</p>
+    {% endif %}
+  </div>
+
+  <div class="stepbox {{ 'done' if tracking and tracking.status == 'replied' else '' }}"><h3><span class="stepnum">{{ '✓' if tracking and tracking.status == 'replied' else '5' }}</span> Replies</h3>
+    <p class="help">{% if tracking and tracking.status == 'replied' %}They replied. {% endif %}<a href="/inbox/{{ candidate.id }}">Open the conversation</a> and click Check for replies.</p></div>
+
+  {% if attempts or permission_history %}<details><summary>Send and contact history</summary>
+    {% for attempt in attempts %}<p class="notice {% if attempt.status == 'unknown' %}error{% endif %}"><strong>{{ attempt.status|label }}{% if attempt.is_controlled_test %} · test{% endif %}</strong><br>{{ attempt.summary }}</p>{% endfor %}
+    {% for attempt in test_attempts %}<p class="notice"><strong>{{ attempt.status|label }} · test message</strong><br>{{ attempt.summary }}</p>{% endfor %}
+    {% for event in permission_history %}<p class="help"><strong>{{ event.status|label }}</strong> · {{ event.created_at.strftime('%d %b %H:%M') }} UTC · {{ event.evidence }}</p>{% endfor %}
+  </details>{% endif %}
+  {% endif %}
+</section>

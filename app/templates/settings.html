@@ -1,14 +1,40 @@
 {% extends "base.html" %}
-{% block title %}Connection & setup{% endblock %}
+{% block title %}Settings{% endblock %}
 {% block content %}
-<span class="eyebrow">WORKSPACE SETTINGS</span><h1>Connection & setup</h1><p class="lead">Keep account access and paid requests under your control.</p>
+<span class="eyebrow">Settings</span><h1>Settings</h1>
+<p class="lead">Connect the X account that sends messages, and check that AI is ready.</p>
+{% if request.query_params.get('connected') %}<p class="notice ok" role="status">✓ X is connected{% if account %} as <strong>@{{ account.username }}</strong>{% endif %}.</p>{% endif %}
+{% if request.query_params.get('disconnected') %}<p class="notice" role="status">X was disconnected. The app can't read or send until you connect again.</p>{% endif %}
+
+<section class="panel" id="x"><h2>X account</h2>
+  {% if account %}
+    <div class="recipient">{% if account.image %}<img src="{{ account.image }}" alt="" width="36" height="36" style="border-radius:50%">{% else %}<span class="avatar">{{ (account.name or account.username)[:1]|upper }}</span>{% endif %}
+      <div><strong>{{ account.name }}</strong><br><span class="help">@{{ account.username }} · messages are sent from this account</span></div></div>
+    <div class="actions"><form method="post" action="/auth/x/connect"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="button secondary" type="submit">Switch account</button></form>
+    <form method="post" action="/auth/x/disconnect"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="button danger" type="submit">Disconnect</button></form></div>
+  {% elif oauth_configured %}
+    <p>Sign in with X to let this app search and send messages from your account. You can disconnect at any time.</p>
+    <form method="post" action="/auth/x/connect"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="button big" type="submit">Connect X</button></form>
+    <p class="help">You will see X's own sign in page. The app asks to read posts and profiles, and to read and send Direct Messages.</p>
+  {% else %}
+    <p class="notice warn">The X app keys are not set on this server. The app owner must set <code>X_CLIENT_ID</code> and <code>X_CLIENT_SECRET</code>, and register this callback in the X developer portal: <code>{{ redirect_uri }}</code></p>
+  {% endif %}
+  {% if not direct_mode %}<p class="help">Token on this computer: {{ 'Saved — not verified in this web session' if token_saved else 'Not found' }}. Callback: <code>{{ redirect_uri }}</code></p>{% endif %}
+</section>
+
+<section class="panel"><h2>AI screening & drafting</h2>
+  <p><span class="tag {{ 'good' if llm_configured else 'pending' }}">{{ 'Ready' if llm_configured else 'Not set up' }}</span>{% if llm_model %} · {{ llm_model }}{% endif %}</p>
+  <p class="help">AI sorts the people you find and writes first drafts from their public posts. It never sees private messages, and you approve every message. {% if not llm_configured %}The app owner sets <code>LLM_API_KEY</code>, <code>LLM_MODEL</code> and <code>LLM_BASE_URL</code>.{% endif %}</p>
+</section>
+
 {% with scopes=['x_reads', 'ai_share'] %}{% include "approvals_bar.html" %}{% endwith %}
-<section class="panel"><h2>AI screening & drafting</h2><p>{{ 'Configured' if llm_configured else 'Not configured' }}{% if llm_model %} · {{ llm_model }}{% endif %}</p><p>Set <code>LLM_API_KEY</code> and <code>LLM_MODEL</code> locally, with <code>LLM_BASE_URL</code> for a Chat Completions compatible provider (for example <code>mlx-community/Qwen3.8-27B-4bit</code> on local <code>mlx_vlm.server</code>). HTTPS is required except for local HTTP on loopback. For local servers without authentication, set <code>LLM_API_KEY=local</code>. Restart after changing configuration. No AI requests are made at startup. Discovery screening uses enum-only structured JSON (capped at 160 output tokens per account; no regex fallback), and draft generation shares only the displayed public evidence and campaign context after confirmation.</p></section>
-<section class="panel"><h2>X account</h2><dl class="settings-list">
-<div><dt>OAuth app credentials</dt><dd>{{ 'Configured' if oauth_configured else 'Not configured' }}</dd></div>
-<div><dt>Local authorization token</dt><dd>{{ 'Saved — not verified in this web session' if token_saved else 'Not found' }}</dd></div>
-<div><dt>Chat keys</dt><dd>{{ "Unlocked" if chat.unlocked else "Locked" }}</dd></div>
-</dl><p class="notice">The web app supports campaigns, discovery, message drafting and versioned approval. Approved Chat sending supports existing conversations and opt-in initialization of new direct conversations.</p></section>
-{% include "chat_settings.html" %}
-<section class="panel"><h2>Connect with the diagnostic CLI</h2><p>Stop this web server before running the command below; both use port 3000. Restart the web app after authorization.</p><pre>python x_probe.py connect</pre><p class="muted">Credentials stay in your local <code>.env</code>. Never paste tokens, secrets or your Chat passcode into a campaign.</p></section>
+
+{% if not direct_mode %}{% include "chat_settings.html" %}{% endif %}
+
+<section class="panel"><h2>Test with your own accounts</h2>
+  <p class="help">Send a test message to another X account you own, then reply from it, to check that sending and reply tracking work. No AI and no search needed.</p>
+  <a class="button secondary" href="/controlled-tests/new">Start a test</a>
+</section>
+
+{% if current_user %}<section class="panel"><h2>Your login</h2><p class="help">Signed in as <strong>{{ current_user.username }}</strong>.</p><a class="button secondary" href="/account/password">Change password</a></section>{% endif %}
 {% endblock %}

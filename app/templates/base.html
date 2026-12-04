@@ -3,25 +3,31 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Evidence-led AI and robotics outreach workspace for GenAI Fund.">
-  <title>{% block title %}Campaigns{% endblock %} · GenAI Fund</title>
+  <meta name="description" content="Find the right AI and robotics people on X and start real conversations.">
+  <title>{% block title %}Home{% endblock %} · GenAI Fund Outreach</title>
   <link rel="stylesheet" href="{{ url_for('static', path='app.css') }}">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
-  <header class="topbar"><a class="brand" href="/">G<span>GenAI Fund</span></a><span class="workspace">OUTREACH WORKSPACE <span class="tag">Local</span></span></header>
   <div class="shell">
-    <aside class="sidebar">
-      <span class="eyebrow">WORKSPACE</span>
+    <aside class="sidebar" aria-label="Main menu">
+      <a class="brand" href="/"><span class="brand-mark">G</span><span>GenAI Fund<br><span class="help">Outreach</span></span></a>
       {% set path = request.url.path %}
-      {% set section = 'inbox' if path.startswith('/inbox') else ('settings' if path.startswith('/settings') or path.startswith('/chat') else 'campaigns') %}
-      <a class="navlink{% if section == 'campaigns' %} active{% endif %}" href="/"{% if section == 'campaigns' %} aria-current="page"{% endif %}>Campaigns</a>
-      <a class="navlink{% if section == 'inbox' %} active{% endif %}" href="/inbox"{% if section == 'inbox' %} aria-current="page"{% endif %}>Inbox &amp; replies</a>
-      <a class="navlink{% if section == 'settings' %} active{% endif %}" href="/settings"{% if section == 'settings' %} aria-current="page"{% endif %}>Connection &amp; setup</a>
-      <div class="sidebar-note"><strong>Start with the evidence.</strong><p>Find relevant people, understand their work, then start a thoughtful conversation.</p></div>
+      {% set section = 'inbox' if path.startswith('/inbox') else ('settings' if path.startswith('/settings') or path.startswith('/chat') or path.startswith('/account') or path.startswith('/controlled-tests') else 'home') %}
+      <a class="navlink{% if section == 'home' %} active{% endif %}" href="/"{% if section == 'home' %} aria-current="page"{% endif %}><span class="nav-icon">⌂</span>Campaigns</a>
+      <a class="navlink{% if section == 'inbox' %} active{% endif %}" href="/inbox"{% if section == 'inbox' %} aria-current="page"{% endif %}><span class="nav-icon">✉</span>Inbox &amp; replies</a>
+      <a class="navlink{% if section == 'settings' %} active{% endif %}" href="/settings"{% if section == 'settings' %} aria-current="page"{% endif %}><span class="nav-icon">⚙</span>Settings</a>
+      <div class="sidebar-foot">
+        {% if direct_mode %}
+          <a class="account-chip" href="/settings#x"><span class="dot{% if x_status and x_status.unlocked %} on{% endif %}"></span>{% if x_status and x_status.unlocked %}@{{ x_status.username or x_status.sender_id }}{% else %}X not connected{% endif %}</a>
+        {% endif %}
+        {% if current_user %}
+          <div class="muted">Signed in as <strong>{{ current_user.username }}</strong></div>
+          <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="linkbutton" type="submit">Sign out</button></form>
+        {% endif %}
+      </div>
     </aside>
     <main id="main">{% block content %}{% endblock %}</main>
   </div>
-  <footer>GenAI Fund · Building AI ecosystems in Southeast Asia · Outreach workspace (local prototype)</footer>
 </body>
 </html>

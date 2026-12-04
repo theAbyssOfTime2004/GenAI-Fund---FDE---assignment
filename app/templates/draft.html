@@ -1,46 +1,81 @@
 {% extends "base.html" %}
 {% block title %}Message for @{{ candidate.username }}{% endblock %}
 {% block content %}
-<a class="back" href="/campaigns/{{ campaign.id }}">← Back to campaign</a>
-<h1>Message for @{{ candidate.username }}</h1>
-<p class="lead">{{ campaign.name }} · {{ campaign.segment }}</p>
-{% if campaign.archived_at %}<div class="notice archived-notice" role="status"><p><strong>This campaign is archived.</strong> The message history below is read-only; restore the campaign to draft, approve or send.</p><a class="button secondary" href="/campaigns/{{ campaign.id }}">Go to campaign to restore</a></div>{% endif %}
+<a class="back" href="/campaigns/{{ campaign.id }}?state=shortlisted">← {{ campaign.name }}</a>
+<div class="topline"><div><span class="eyebrow">Message</span><h1>Message for @{{ candidate.username }}</h1>
+<p class="lead">{{ candidate.name }} · <a href="https://x.com/{{ candidate.username }}" target="_blank" rel="noopener noreferrer">Open on X ↗</a></p></div></div>
+{% if campaign.archived_at %}<div class="notice archived-notice" role="status"><p><strong>This campaign is archived.</strong> You can read the history. Restore the campaign to write, approve or send.</p><a class="button secondary" href="/campaigns/{{ campaign.id }}">Go to campaign</a></div>{% endif %}
 {% include "progress.html" %}
-{% if request.query_params.get('existing') %}<p class="notice" role="status"><strong>This recipient already has a controlled test.</strong> No new campaign was created{{ ' and no X lookup was made' if request.query_params.get('existing') == 'handle' else '' }}. To test again, save and approve a new revision below.</p>{% endif %}
-{% if not campaign.is_controlled_test and llm_configured %}{% with scopes=['ai_share'] %}{% include "approvals_bar.html" %}{% endwith %}{% endif %}
-{% if campaign.is_controlled_test %}<section class="panel"><span class="tag">Controlled test account</span><h2>Test delivery to @{{ candidate.username }}</h2><p>Resolved recipient ID: <strong>{{ candidate.id }}</strong>. Compose a manual test message; no AI qualification or project posts are required.</p><p class="notice">Ownership attestation (provided by you): {{ campaign.test_attestation }}</p><details class="more"><summary>How controlled tests work</summary><p>Save the test message, approve that saved revision, unlock sender A, record contact permission and confirm TEST TO {{ candidate.id }}. Then check B on X and sync the reply in Inbox.</p><p class="help">After an accepted earlier send, a distinct new message with a new approved revision can be sent as a controlled test. Unknown outcomes cannot be retried. Normal outreach remains deduplicated.</p></details></section>{% else %}
-<section class="panel"><h2>Draft with AI</h2>
-{% if llm_configured %}<p>Model: <strong>{{ llm_model }}</strong>. AI writes an unsaved suggestion from the public evidence below; you read, edit and save it yourself.</p><details class="more"><summary>How AI drafting works</summary><p>AI assesses the profile and up to 3 recent posts, separates candidate fit from evidence strength, writes a project-specific or exploratory opening, and checks the entire message against the selected source. The invitation naming GenAI Fund is fixed by the app. At most one rewrite is allowed: up to 5 model calls, each capped at 1200 output tokens. If writing or review fails, a fixed template is used. Needs research creates no draft and does not reject the candidate. Automated review can be wrong; you must read the message and source before approving.</p></details>
-<form method="post" action="/campaigns/{{ campaign.id }}/candidates/{{ candidate.id }}/generate"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft_id" value="{{ draft.id if draft else 0 }}">
-{% if approvals.ai_share %}<p class="approved-note">✓ Covered by your session approval for AI drafting ({{ approvals.ai_share }} min left). <a href="#approvals">Review or revoke</a></p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_ai" value="yes" required><span>I approve sharing this public profile, public posts, campaign audience and proposed message with my configured AI provider for up to 5 model calls, using API credits. A successful result creates an unsaved suggestion. Read or edit it, then Save revision. Save any current manual edits before generating again.</span></label>{% endif %}
-<button class="button" type="submit" {% if link.review_state != 'shortlisted' or (not evidence and not candidate.bio) %}disabled{% endif %}>Generate draft</button></form>
-{% else %}<p>AI is not configured. Set <code>LLM_API_KEY</code>, <code>LLM_MODEL</code> and optionally <code>LLM_BASE_URL</code> in your local <code>.env</code>, then restart. Manual drafting is available below.</p>{% endif %}
-{% if generations %}<p class="notice {% if generations[0].status in ['failed', 'conflict', 'interrupted'] %}error{% endif %}" role="status"><strong>Latest AI attempt: {{ generations[0].status|label }}</strong><br>{{ generations[0].summary or 'Generation is running. Refresh for the result.' }}</p>{% endif %}
-</section>
-{% if generations %}{% with assessment=generations[0].display_result %}{% include "assessment.html" %}{% endwith %}{% endif %}
-{% endif %}
-<details class="more"><summary>Revision and approval rules</summary><p class="notice">{{ 'Compose a controlled test message for your owned recipient. No project evidence is required.' if campaign.is_controlled_test else 'Compose a message using the sources below.' }} Approval applies to the saved revision. Editing creates a new revision requiring approval. Sending uses the exact approved revision and {{ 'separately recorded test-account ownership as consent' if campaign.is_controlled_test else 'a separately recorded contact basis (explicit consent or eligible first outreach)' }}.</p></details>
-{% if link.review_state != 'shortlisted' %}<p class="notice error">Shortlist this candidate to compose or review a message.</p>{% endif %}
-{% if not campaign.is_controlled_test %}
-<section class="panel"><h2>Public evidence</h2><p class="help">Profile bio (self-reported, not independently verified)</p><blockquote>{{ candidate.bio }}</blockquote><a href="https://x.com/i/user/{{ candidate.id }}" target="_blank" rel="noopener noreferrer">Profile source</a>
-{% for item in evidence %}<blockquote>{{ item.text }}</blockquote><a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">Source post</a>{% else %}<p>No recent posts returned. A relevant self-reported role in the bio may support exploratory outreach; project-specific claims require post evidence.</p>{% endfor %}
-</section>
-{% endif %}
-<section class="panel" id="compose"><h2>{% if proposal %}AI suggestion #{{ proposal.id }} - not saved{% elif draft %}Revision {{ draft.revision }} · {{ draft.status|label }}{% else %}New draft{% endif %}</h2>
-{% if proposal %}<p class="notice">This suggestion is not a revision and cannot be approved or sent. Save it when you are ready. Any existing saved revision and its approval remain in effect until you save changed content.</p><details><summary>Evidence for this unsaved suggestion</summary>{% for source in proposal_sources %}<blockquote>{{ source.text }}</blockquote><a href="{{ source.url }}" target="_blank" rel="noopener noreferrer">{{ source.kind }} source</a>{% endfor %}</details>{% endif %}
-<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft_id" value="{{ draft.id if draft else 0 }}"><input type="hidden" name="generation_id" value="{{ proposal.id if proposal else 0 }}">
-<label for="body">Message (up to 2000 characters)</label><textarea id="body" name="body" rows="8" maxlength="2000" required>{{ proposal.display_result.body if proposal else (draft.body if draft else (test_message if campaign.is_controlled_test else '')) }}</textarea>
-<button class="button" type="submit" name="action" value="save" {% if link.review_state != 'shortlisted' or (not evidence and not sources and not proposal_sources and not campaign.is_controlled_test) %}disabled{% endif %}>Save revision</button></form>
-{% if proposal %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="generation_id" value="{{ proposal.id }}"><button class="button secondary" name="action" value="discard_suggestion">Discard suggestion</button></form>{% endif %}
-{% if draft %}<h3>Saved revision {{ draft.revision }} - {{ draft.status|label }}</h3>{% if proposal %}<p class="help">The review and saved evidence below belong to saved revision {{ draft.revision }}, not the unsaved suggestion above.</p>{% endif %}{% endif %}
-{% if draft and draft.status == 'draft' and link.review_state == 'shortlisted' %}
-<details><summary>Review saved revision {{ draft.revision }}</summary><blockquote>{{ draft.body }}</blockquote><p>These actions review the saved text above. Save any edits first.</p>
-<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft_id" value="{{ draft.id }}"><div class="actions"><button class="button" name="action" value="approved">Approve saved revision</button><button class="button secondary" name="action" value="rejected">Reject saved revision</button></div></form></details>{% endif %}
-{% if sources %}<details><summary>Evidence saved with revision {{ draft.revision }}</summary>{% for source in sources %}<blockquote>{{ source.text }}</blockquote><a href="{{ source.url }}" target="_blank" rel="noopener noreferrer">{{ 'Ownership attestation (operator-provided)' if source.kind == 'controlled_test' else ('Profile source' if source.kind == 'profile' else 'Source post') }} {{ source.post_id }}</a>{% endfor %}</details>{% endif %}
-</section>
-{% include "send_controls.html" %}
-{% if history %}<section class="panel"><h2>Revision history</h2>{% for item in history %}<details><summary>Revision {{ item.revision }} · {{ item.status|label }} · {{ item.created_at.strftime('%d %b %H:%M') }} UTC</summary><blockquote>{{ item.body }}</blockquote>{% if item.decided_at %}<p>Review recorded: {{ item.decided_at.strftime('%d %b %H:%M') }} UTC</p>{% endif %}</details>{% endfor %}</section>{% endif %}
-{% if generations %}<section class="panel"><h2>AI attempts (latest 10)</h2>{% for run in generations %}<details><summary>#{{ run.id }} · {{ run.status|label }} · {{ run.model }}{% if run.draft_id %} · Draft #{{ run.draft_id }}{% endif %}</summary><p>{{ run.summary }}</p>{% with assessment=run.display_result %}{% include "assessment.html" %}{% endwith %}{% if run.display_result %}
-{% if run.display_result.mode %}<p><strong>{{ 'AI-written draft' if run.display_result.mode == 'ai_written' else 'Fixed-template fallback' }}</strong> · Human review required</p>{% endif %}
-{% if run.display_result.claims %}<details><summary>Claims linked to evidence</summary>{% for claim in run.display_result.claims %}<p>{{ claim.text }}</p><blockquote>{{ claim.quote }}</blockquote>{% endfor %}</details>{% endif %}{% if run.display_result.steps %}<details><summary>Workflow steps</summary>{% for step in run.display_result.steps %}<p><strong>{{ loop.index }}. {{ step.step }}</strong>{% if step.outcome %} · {{ step.outcome|label }}{% endif %}{% if step.mode %} · {{ step.mode|label }}{% endif %}</p>{% if step.result and step.result.verdict %}<p>Automated review: {{ step.result.verdict }}{% if step.result.issues %} · {{ step.result.issues|join(', ') }}{% endif %} (not human approval)</p>{% endif %}{% if step.candidate %}<blockquote>{{ step.candidate.body }}</blockquote>{% endif %}{% endfor %}</details>{% endif %}{% if run.display_result.status == 'selected' %}<blockquote>{{ run.display_result.quote }}</blockquote><a href="{{ run.display_result.source_url or ('https://x.com/i/status/' ~ run.display_result.post_id) }}" target="_blank" rel="noopener noreferrer">Selected source {{ run.display_result.source_id or run.display_result.post_id }}</a>{% elif run.display_result.status == 'needs_research' %}<p>More research is needed; this is not a candidate rejection.</p>{% elif run.display_result.status == 'insufficient_evidence' %}<p>Legacy assessment required concrete project work. Generate again to assess self-reported roles and exploratory outreach.</p>{% else %}<p>{{ run.display_result.reason }}</p>{% for citation in run.display_result.citations %}<blockquote>{{ citation.quote }}</blockquote><a href="https://x.com/i/status/{{ citation.post_id }}" target="_blank" rel="noopener noreferrer">Source post {{ citation.post_id }}</a>{% endfor %}{% endif %}{% endif %}</details>{% endfor %}</section>{% endif %}
+{% if request.query_params.get('existing') %}<p class="notice" role="status"><strong>This recipient already has a controlled test.</strong> No new campaign was created{{ ' and no X lookup was made' if request.query_params.get('existing') == 'handle' else '' }}. To test again, save and approve a new message below.</p>{% endif %}
+{% if link.review_state != 'shortlisted' %}<p class="notice error">Choose <strong>Contact</strong> for this person on the campaign page before writing a message. <a href="/campaigns/{{ campaign.id }}?state=unreviewed">Go to campaign →</a></p>{% endif %}
+
+<div class="split">
+  <!-- Left: what we know about them -->
+  <div class="sticky">
+    {% if campaign.is_controlled_test %}
+    <section class="panel"><span class="tag grey">Your own test account</span><h2 style="margin-top:8px">@{{ candidate.username }}</h2><p class="help">Account ID {{ candidate.id }}. A test message between accounts you own. No AI or evidence needed.</p><p class="notice">{{ campaign.test_attestation }}</p></section>
+    {% else %}
+    <section class="panel"><h2>What they share publicly</h2>
+      <p class="help">Bio (written by them, not verified)</p><blockquote>{{ candidate.bio or 'No bio.' }}</blockquote>
+      {% for item in evidence %}<p class="help" style="margin-top:12px">Post · {{ item.posted_at|when }} · <a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">Source post ↗</a></p><blockquote>{{ item.text }}</blockquote>
+      {% else %}<p class="help">No recent posts. The bio can support a general hello, but not a comment about a specific project.</p>{% endfor %}
+      <p class="reason">{{ link.assessment }} · {{ link.reason }}</p>
+    </section>
+    {% if generations %}{% with assessment=generations[0].display_result %}{% include "assessment.html" %}{% endwith %}{% endif %}
+    {% endif %}
+  </div>
+
+  <!-- Right: the steps -->
+  <div>
+  {% set approved = draft and draft.status == 'approved' %}
+  <section class="panel" id="compose">
+    <div class="stepbox {{ 'done' if draft else 'active' }}">
+      <h3><span class="stepnum">{{ '✓' if draft else '1' }}</span> Write the message</h3>
+      {% if not campaign.is_controlled_test %}
+        {% if llm_configured %}
+        <form method="post" action="/campaigns/{{ campaign.id }}/candidates/{{ candidate.id }}/generate"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft_id" value="{{ draft.id if draft else 0 }}">
+          {% if approvals.ai_share %}<p class="approved-note">✓ Covered by your session approval for AI ({{ approvals.ai_share }} min left).</p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_ai" value="yes" required checked><span>Share this public profile and posts with the AI provider to write a draft (up to 5 calls).</span></label>{% endif %}
+          <div class="actions"><button class="button{% if not draft and not proposal %} big{% endif %}" type="submit" {% if link.review_state != 'shortlisted' or (not evidence and not candidate.bio) or campaign.archived_at %}disabled{% endif %}>✦ {{ 'Write again with AI' if (draft or proposal) else 'Write with AI' }}</button><span class="help">Takes 10 to 60 seconds. Or type your own below.</span></div>
+        </form>
+        {% else %}<p class="help">AI is not set up, so write the message yourself.</p>{% endif %}
+        {% if generations %}<p class="notice {% if generations[0].status in ['failed', 'conflict', 'interrupted'] %}error{% elif generations[0].status == 'needs_research' %}warn{% endif %}" role="status"><strong>Latest AI attempt: {{ generations[0].status|label }}</strong><br>{{ generations[0].summary or 'Writing… refresh in a moment.' }}</p>{% endif %}
+      {% endif %}
+
+      {% if proposal %}<p class="notice"><strong>AI suggestion #{{ proposal.id }} - not saved yet.</strong> Read it, edit if you like, then click Save.</p>
+      <details><summary>Evidence for this unsaved suggestion</summary>{% for source in proposal_sources %}<blockquote>{{ source.text }}</blockquote><a href="{{ source.url }}" target="_blank" rel="noopener noreferrer">{{ source.kind }} source ↗</a>{% endfor %}</details>{% endif %}
+      <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft_id" value="{{ draft.id if draft else 0 }}"><input type="hidden" name="generation_id" value="{{ proposal.id if proposal else 0 }}">
+        <label for="body">{{ 'Suggested message' if proposal else 'Message' }} <span class="help">(max 2000 characters)</span></label>
+        <textarea id="body" name="body" rows="9" maxlength="2000" required>{{ proposal.display_result.body if proposal else (draft.body if draft else (test_message if campaign.is_controlled_test else ('Hi @' ~ candidate.username ~ ', \n\n' ~ (campaign.call_to_action or default_invitation)))) }}</textarea>
+        {% if not campaign.is_controlled_test %}<p class="help">Ends with your campaign's closing line. Only say what their public posts support.</p>{% endif %}
+        <div class="actions"><button class="button" type="submit" name="action" value="save" {% if link.review_state != 'shortlisted' or (not evidence and not sources and not proposal_sources and not campaign.is_controlled_test and not candidate.bio) or campaign.archived_at %}disabled{% endif %}>Save message</button>
+        {% if proposal %}<button class="button ghost" form="discard-form" type="submit">Discard suggestion</button>{% endif %}</div>
+      </form>
+      {% if proposal %}<form id="discard-form" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="generation_id" value="{{ proposal.id }}"><input type="hidden" name="action" value="discard_suggestion"></form>{% endif %}
+    </div>
+
+    <div class="stepbox {{ 'done' if approved else ('active' if draft and not proposal else '') }}" id="approve">
+      <h3><span class="stepnum">{{ '✓' if approved else '2' }}</span> Approve the exact text</h3>
+      {% if not draft %}<p class="help">Save a message first.</p>
+      {% elif approved %}<p class="help">Approved version {{ draft.revision }}. Editing it creates a new version that needs approval again.</p>
+      {% elif proposal %}<p class="help">Save or discard the AI suggestion first.</p>
+      {% elif draft.status == 'draft' and link.review_state == 'shortlisted' %}
+        <p class="help">Review saved revision {{ draft.revision }}: this is exactly what will be sent.</p><blockquote>{{ draft.body }}</blockquote>
+        <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft_id" value="{{ draft.id }}"><div class="actions"><button class="button" name="action" value="approved">✓ Approve this message</button><button class="button ghost" name="action" value="rejected">Reject</button></div></form>
+      {% else %}<p class="help">Version {{ draft.revision }} is {{ draft.status|label|lower }}. Edit and save above to make a new version.</p>{% endif %}
+    </div>
+  </section>
+
+  {% if direct_mode %}{% include "send_direct.html" %}{% else %}{% include "send_controls.html" %}{% endif %}
+
+  <details class="panel"><summary>History: versions and AI attempts</summary>
+    {% for item in history %}<p><strong>Version {{ item.revision }} · {{ item.status|label }} · {{ item.created_at.strftime('%d %b %H:%M') }} UTC</strong></p><blockquote>{{ item.body }}</blockquote>{% else %}<p class="help">No saved versions yet.</p>{% endfor %}
+    {% if sources %}<p><strong>Evidence saved with version {{ draft.revision }}</strong></p>{% for source in sources %}<blockquote>{{ source.text }}</blockquote><a href="{{ source.url }}" target="_blank" rel="noopener noreferrer">{{ 'Ownership note' if source.kind == 'controlled_test' else ('Profile' if source.kind == 'profile' else 'Source post') }} ↗</a>{% endfor %}{% endif %}
+    {% for run in generations %}<details><summary>AI attempt #{{ run.id }} · {{ run.status|label }} · {{ run.model }}</summary><p class="help">{{ run.summary }}</p>
+      {% if run.display_result and run.display_result.mode %}<p><strong>{{ 'AI-written draft' if run.display_result.mode == 'ai_written' else 'Fixed-template fallback' }}</strong> · a person must review it</p>{% endif %}
+      {% if run.display_result and run.display_result.claims %}{% for claim in run.display_result.claims %}<p>{{ claim.text }}</p><blockquote>{{ claim.quote }}</blockquote>{% endfor %}{% endif %}
+      {% if run.display_result and run.display_result.steps %}{% for step in run.display_result.steps %}<p class="help">{{ loop.index }}. {{ step.step }}{% if step.outcome %} · {{ step.outcome|label }}{% endif %}{% if step.result and step.result.verdict %} · AI review: {{ step.result.verdict }}{% if step.result.issues %} ({{ step.result.issues|join(', ') }}){% endif %}{% endif %}</p>{% endfor %}{% endif %}
+    </details>{% endfor %}
+  </details>
+  </div>
+</div>
 {% endblock %}

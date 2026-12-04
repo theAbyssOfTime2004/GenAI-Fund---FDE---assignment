@@ -1,21 +1,40 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="page-heading"><div><span class="eyebrow">DISCOVER & CONNECT</span><h1>Your next conversation<br>starts here.</h1><p class="lead">Build a focused shortlist of people shaping AI and robotics.</p></div><a class="button" href="/campaigns/new">+ New campaign</a></div>
-<p><a class="button secondary" href="/controlled-tests/new">Controlled delivery test (my accounts)</a></p>
-{% include "attention.html" %}
-{% set just_archived = archived|selectattr('id', 'equalto', request.query_params.get('archived', '')|int(0))|first %}{% if just_archived %}{% with campaign=just_archived %}<div class="notice archived-notice" role="status"><p><strong>Archived “{{ campaign.name }}”.</strong> Its history is kept and it no longer appears in your campaign list.</p><form method="post" action="/campaigns/{{ campaign.id }}/archive"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="restore"><button class="button secondary" type="submit">Undo</button></form></div>{% endwith %}{% endif %}
-<section class="stats" aria-label="Workspace overview">
-  <div><span>Active campaigns</span><strong>{{ campaigns|length }}</strong></div>
-  <div><span>Stored people</span><strong>{{ candidate_count }}</strong></div>
-  <div><span>Connection</span><strong class="small-stat">{{ 'Token saved' if token_saved else 'Not connected' }}</strong></div>
-</section>
-<div class="section-heading"><h2>Campaigns</h2><span class="muted">A clear audience. A specific reason to connect.</span></div>
+<div class="hero">
+  <div><span class="eyebrow">GenAI Fund Outreach</span><h1>Find the right people. Start real conversations.</h1>
+  <p class="lead">Pick a topic, review who the app finds, and send a short personal message. You approve every message.</p></div>
+  <a class="button big" href="/campaigns/new">+ New campaign</a>
+</div>
+{% if request.query_params.get('welcome') %}<p class="notice ok" role="status">Password saved. You're all set.</p>{% endif %}
+
+{% if next_step %}
+<div class="next-card"><div><span class="eyebrow" style="color:#bcd9c6">Next step</span><h2>{{ next_step.label }}</h2></div><a class="button big" href="{{ next_step.href }}">{{ next_step.action }} →</a></div>
+{% endif %}
+
+<div class="grid-2">
+  <section class="panel" aria-labelledby="start-title">
+    <h2 id="start-title">Getting started</h2>
+    <ol class="checklist">
+    {% for step in steps %}
+      <li class="{{ 'done' if step.done else ('current' if next_step and step.label == next_step.label else '') }}">
+        <span class="num">{{ '✓' if step.done else loop.index }}</span><span class="label">{{ step.label }}</span>
+        {% if not step.done %}<a href="{{ step.href }}">{{ step.action }}</a>{% endif %}
+      </li>
+    {% endfor %}
+    </ol>
+  </section>
+  {% include "attention.html" %}
+</div>
+
+{% set just_archived = archived|selectattr('id', 'equalto', request.query_params.get('archived', '')|int(0))|first %}{% if just_archived %}{% with campaign=just_archived %}<div class="notice archived-notice" role="status"><p><strong>Archived “{{ campaign.name }}”.</strong> Nothing was deleted.</p><form method="post" action="/campaigns/{{ campaign.id }}/archive"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="restore"><button class="button secondary" type="submit">Undo</button></form></div>{% endwith %}{% endif %}
+
+<div class="section-heading"><h2>Your campaigns</h2><span class="muted">{{ campaigns|length }} active · {{ candidate_count }} people found</span></div>
 {% if campaigns %}
 <div class="campaign-grid">{% for campaign in campaigns %}
-  <a class="campaign-card" href="/campaigns/{{ campaign.id }}"><span class="tag">{{ 'Controlled test' if campaign.is_controlled_test else ('Topic search' if campaign.source_type == 'topic' else 'Seed accounts') }}</span><h3>{{ campaign.name }}</h3><p>{{ campaign.segment }}</p><div class="card-bottom"><span>{{ campaign.created_at.strftime('%d %b %Y') }}</span><span>Open campaign ↗</span></div></a>
+  <a class="campaign-card" href="/campaigns/{{ campaign.id }}"><span><span class="tag{% if campaign.is_controlled_test %} grey{% endif %}">{{ 'Test with my accounts' if campaign.is_controlled_test else ('Topic search' if campaign.source_type == 'topic' else 'Seed accounts') }}</span></span><h3>{{ campaign.name }}</h3><p>{{ campaign.goal or campaign.segment }}</p><div class="card-bottom"><span>{{ people_per_campaign.get(campaign.id, 0) }} people</span><span>Open →</span></div></a>
 {% endfor %}</div>
 {% else %}
-<section class="empty"><div class="empty-icon">↗</div><h2>Make your first shortlist.</h2><p>Choose a topic or start with accounts you already know.<br>Review the evidence before deciding who to contact.</p><a class="button" href="/campaigns/new">Create a campaign</a></section>
+<section class="empty"><div class="empty-icon">✦</div><h2>No campaigns yet</h2><p>A campaign is one group of people you want to reach, for example “Robotics founders in Southeast Asia”.</p><a class="button" href="/campaigns/new">Create your first campaign</a></section>
 {% endif %}
-{% if archived %}<details class="panel archived-list"><summary>Archived campaigns ({{ archived|length }})</summary><p class="help">Archived campaigns are read-only and keep their drafts, consent records and send history. Restore one to continue working in it.</p>{% for campaign in archived %}<div class="archived-row"><div><a href="/campaigns/{{ campaign.id }}"><strong>{{ campaign.name }}</strong></a><br><span class="muted">{{ 'Controlled test' if campaign.is_controlled_test else ('Topic search' if campaign.source_type == 'topic' else 'Seed accounts') }} · created {{ campaign.created_at.strftime('%d %b %Y') }} · archived {{ campaign.archived_at.strftime('%d %b %Y') }}</span></div><form method="post" action="/campaigns/{{ campaign.id }}/archive"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="restore"><button class="button secondary" type="submit">Restore</button></form></div>{% endfor %}</details>{% endif %}
+{% if archived %}<details class="panel"><summary>Archived campaigns ({{ archived|length }})</summary><p class="help">Archived campaigns keep everything. Restore one to keep working in it.</p>{% for campaign in archived %}<div class="archived-row"><div><a href="/campaigns/{{ campaign.id }}"><strong>{{ campaign.name }}</strong></a><br><span class="muted">archived {{ campaign.archived_at.strftime('%d %b %Y') }}</span></div><form method="post" action="/campaigns/{{ campaign.id }}/archive"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="restore"><button class="button secondary" type="submit">Restore</button></form></div>{% endfor %}</details>{% endif %}
 {% endblock %}

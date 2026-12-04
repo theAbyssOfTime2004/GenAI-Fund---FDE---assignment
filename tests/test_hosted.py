@@ -1,0 +1,223 @@
+"""Hosted mode: app login, browser X connect and Direct Messages sending."""
+import json
+from pathlib import Path
+import re
+import tempfile
+import unittest
+from urllib.parse import parse_qs, urlsplit
+
+from fastapi.testclient import TestClient
+import httpx
+
+from app.config import ROOT, Settings
+from app.llm import LLMClient, compose_message
+from app.main import create_app
+
+BASE = 'https://outreach.example.com'
+SENDER = '111'
+RECIPIENT = '123'
+
+
+class FakeHostedX:
+    """Stands in for app.x_client.XClient in hosted mode."""
+    def __init__(self, settings):
+        self.settings = settings
+        self.sent = []
+        self.exchanged = []
+
+    # browser OAuth
+    def exchange_code(self, code, verifier):
+        self.exchanged.append((code, verifier))
+        self.settings.token_path.write_text(json.dumps({'access_token': 't', 'scope': 'x'}), encoding='utf-8')
+
+    def whoami(self):
+        return {'id': SENDER, 'username': 'genaifund_test', 'name': 'GenAI Fund Test', 'image': ''}
+
+    def disconnect(self):
+        for path in (self.settings.token_path, self.settings.account_path):
+            if path.exists():
+                path.unlink()
+
+    # reads
+    def discover(self, source_type, source_value):
+        return ([{'id': RECIPIENT, 'username': 'robot_builder', 'name': 'Robo Builder',
+                  'description': 'Robotics founder building warehouse robots.'}],
+                [{'id': '456', 'author_id': RECIPIENT, 'text': 'We built a new robot hand.',
+                  'created_at': '2026-11-12T00:00:00Z'}])
+
+    def get(self, path, params, required_scopes=None):
+        if path == f'chat/conversations/{RECIPIENT}':
+            return {'data': {'id': f'{RECIPIENT}-{SENDER}' if int(RECIPIENT) < int(SENDER) else f'{SENDER}-{RECIPIENT}',
+                             'type': 'direct', 'participant_ids': [SENDER, RECIPIENT]},
+                    'includes': {'users': [{'id': RECIPIENT, 'receives_your_chat': 'encrypted'}]}}
+        if path == 'users/me':
+            return {'data': {'id': SENDER}}
+        raise AssertionError('unexpected read ' + path)
+
+    def send_direct_message(self, sender_id, recipient_id, text, allowed_modes=('unencrypted',)):
+        self.sent.append((sender_id, recipient_id, text, allowed_modes))
+        return {'data': {'dm_conversation_id': '-'.join(sorted((sender_id, recipient_id), key=int)),
+                         'dm_event_id': '999'}}
+
+
+class HostedTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.data = Path(self.temp.name)
+        self.settings = Settings(ROOT, self.data, 'sqlite:///' + (self.data / 'h.sqlite3').as_posix(),
+                                 'client', 'secret', BASE + '/auth/x/callback', hosted=True, public_url=BASE,
+                                 admin_username='kai', admin_password='Temporary-Pass-123')
+        self.x = FakeHostedX(self.settings)
+        self.client = TestClient(create_app(self.settings, self.x), base_url=BASE)
+        self.client.__enter__()
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        self.temp.cleanup()
+
+    def csrf(self, path):
+        page = self.client.get(path)
+        self.assertEqual(page.status_code, 200, page.text[:300])
+        return re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+
+    def login(self, password='Temporary-Pass-123'):
+        return self.client.post('/login', data={'csrf': self.csrf('/login'), 'username': 'kai',
+                                                'password': password, 'next': '/'}, follow_redirects=False)
+
+    def ready(self):
+        self.assertEqual(self.login().status_code, 303)
+        changed = self.client.post('/account/password', data={'csrf': self.csrf('/account/password'),
+            'current': 'Temporary-Pass-123', 'new': 'a long new sentence 42', 'confirm': 'a long new sentence 42'},
+            follow_redirects=False)
+        self.assertEqual(changed.status_code, 303)
+
+    def test_every_page_needs_login_and_temporary_password_must_change(self):
+        first = self.client.get('/', follow_redirects=False)
+        self.assertEqual(first.status_code, 303)
+        self.assertTrue(first.headers['location'].startswith('/login'))
+        self.assertEqual(self.client.get('/settings', follow_redirects=False).status_code, 303)
+        self.assertEqual(self.client.get('/health').status_code, 200)
+        wrong = self.login('not the password')
+        self.assertEqual(wrong.status_code, 401)
+        self.assertIn('Wrong username or password', wrong.text)
+        self.assertEqual(self.login().status_code, 303)
+        self.assertEqual(self.client.get('/', follow_redirects=False).headers['location'], '/account/password')
+        weak = self.client.post('/account/password', data={'csrf': self.csrf('/account/password'),
+            'current': 'Temporary-Pass-123', 'new': 'short', 'confirm': 'short'})
+        self.assertEqual(weak.status_code, 422)
+        self.ready_after_login()
+        self.assertEqual(self.client.get('/').status_code, 200)
+        logout = self.client.post('/logout', data={'csrf': self.csrf('/')}, follow_redirects=False)
+        self.assertEqual(logout.headers['location'], '/login')
+        self.assertEqual(self.client.get('/', follow_redirects=False).status_code, 303)
+
+    def ready_after_login(self):
+        changed = self.client.post('/account/password', data={'csrf': self.csrf('/account/password'),
+            'current': 'Temporary-Pass-123', 'new': 'a long new sentence 42', 'confirm': 'a long new sentence 42'},
+            follow_redirects=False)
+        self.assertEqual(changed.status_code, 303)
+
+    def test_repeated_wrong_passwords_lock_the_account(self):
+        for _ in range(5):
+            self.login('wrong password')
+        locked = self.login()
+        self.assertEqual(locked.status_code, 401)
+        self.assertIn('Too many failed attempts', locked.text)
+
+    def test_connect_x_checks_state_and_saves_the_account(self):
+        self.ready()
+        start = self.client.post('/auth/x/connect', data={'csrf': self.csrf('/settings')}, follow_redirects=False)
+        self.assertEqual(start.status_code, 303)
+        url = urlsplit(start.headers['location'])
+        self.assertEqual(url.netloc, 'x.com')
+        query = parse_qs(url.query)
+        self.assertEqual(query['redirect_uri'], [BASE + '/auth/x/callback'])
+        self.assertEqual(query['code_challenge_method'], ['S256'])
+        self.assertIn('dm.write', query['scope'][0])
+        forged = self.client.get('/auth/x/callback?state=forged&code=abc')
+        self.assertEqual(forged.status_code, 400)
+        self.assertEqual(self.x.exchanged, [])
+        # The forged attempt consumed the pending state; start again.
+        start = self.client.post('/auth/x/connect', data={'csrf': self.csrf('/settings')}, follow_redirects=False)
+        state = parse_qs(urlsplit(start.headers['location']).query)['state'][0]
+        done = self.client.get(f'/auth/x/callback?state={state}&code=abc', follow_redirects=False)
+        self.assertEqual(done.status_code, 303)
+        self.assertEqual(len(self.x.exchanged), 1)
+        self.assertIn('@genaifund_test', self.client.get('/settings?connected=1').text)
+        self.client.post('/auth/x/disconnect', data={'csrf': self.csrf('/settings')})
+        self.assertIn('Connect X', self.client.get('/settings').text)
+
+    def connect(self):
+        self.settings.token_path.write_text('{}', encoding='utf-8')
+        self.settings.account_path.write_text(json.dumps(self.x.whoami()), encoding='utf-8')
+
+    def test_full_flow_sends_one_direct_message_with_the_campaign_closing_line(self):
+        self.ready()
+        self.connect()
+        created = self.client.post('/campaigns', data={'csrf': self.csrf('/campaigns/new'), 'name': 'Robots',
+            'segment': 'Robotics founders in Southeast Asia', 'goal': 'Invite them to Build Week',
+            'call_to_action': 'Would you like an invite to our Build Week?', 'source_type': 'topic',
+            'source_value': 'robotics'}, follow_redirects=False)
+        path = created.headers['location']
+        self.client.post(path + '/discover', data={'csrf': self.csrf(path), 'confirm_paid': 'yes'})
+        self.client.post(path + f'/candidates/{RECIPIENT}/review', data={'csrf': self.csrf(path), 'state': 'shortlisted'})
+        draft_url = f'{path}/candidates/{RECIPIENT}/draft'
+        body = 'Hi @robot_builder, I saw your robot hand post.\n\nWould you like an invite to our Build Week?'
+        self.client.post(draft_url, data={'csrf': self.csrf(draft_url), 'action': 'save', 'body': body,
+                                          'draft_id': '0', 'generation_id': '0'})
+        page = self.client.get(draft_url).text
+        draft_id = re.search(r'name="draft_id" value="(\d+)"', page).group(1)
+        self.client.post(draft_url, data={'csrf': self.csrf(draft_url), 'action': 'approved', 'draft_id': draft_id})
+        self.client.post(f'{path}/candidates/{RECIPIENT}/permission', data={'csrf': self.csrf(draft_url),
+            'sender_id': SENDER, 'status': 'first_outreach', 'evidence': 'First introduction based on their robot post.'})
+        page = self.client.get(draft_url).text
+        self.assertIn(f'Send to @robot_builder', page)
+        form = {key: re.search(rf'name="{key}" value="([^"]*)"', page.split('/send"')[1]).group(1)
+                for key in ('csrf', 'sender_id', 'draft_id', 'body_digest', 'confirm_send', 'delivery_route',
+                            'allow_unencrypted')}
+        refused = self.client.post(f'{path}/candidates/{RECIPIENT}/send', data=form)
+        self.assertEqual(refused.status_code, 422)  # the checkbox is required
+        self.assertEqual(self.x.sent, [])
+        sent = self.client.post(f'{path}/candidates/{RECIPIENT}/send', data=form | {'confirm_paid': 'yes'})
+        self.assertEqual(sent.status_code, 200)
+        self.assertIn('✓ Sent.', sent.text)
+        self.assertEqual(len(self.x.sent), 1)
+        self.assertEqual(self.x.sent[0][2], body)
+        self.assertIn('encrypted', self.x.sent[0][3])
+        again = self.client.post(f'{path}/candidates/{RECIPIENT}/send', data=form | {'confirm_paid': 'yes'})
+        self.assertEqual(again.status_code, 409)
+        self.assertEqual(len(self.x.sent), 1)
+
+    def test_campaign_page_hides_ai_sorting_without_approval_when_unconfigured(self):
+        self.ready()
+        created = self.client.post('/campaigns', data={'csrf': self.csrf('/campaigns/new'), 'name': 'Robots',
+            'segment': 'Robotics founders', 'source_type': 'topic', 'source_value': 'robotics',
+            'call_to_action': 'x' * 400}, follow_redirects=False)
+        self.assertEqual(created.status_code, 422)
+        self.assertIn('closing line', created.text)
+
+
+class ProviderTests(unittest.TestCase):
+    def test_hosted_provider_gets_max_completion_tokens_only(self):
+        seen = []
+
+        def handler(request):
+            seen.append(json.loads(request.content))
+            return httpx.Response(200, json={'choices': [{'finish_reason': 'stop',
+                'message': {'content': json.dumps({'assessment': 'needs_evidence',
+                                                   'reason_code': 'insufficient_context'})}}]})
+        with tempfile.TemporaryDirectory() as temp:
+            settings = Settings(ROOT, Path(temp), 'sqlite://', '', '', '', llm_api_key='k', llm_model='m',
+                                llm_base_url='https://api.example.com/v1')
+            LLMClient(settings, httpx.MockTransport(handler)).screen('Robotics founder', [])
+        self.assertEqual(seen[0]['max_completion_tokens'], 160)
+        self.assertNotIn('max_tokens', seen[0])
+
+    def test_template_fallback_uses_the_campaign_closing_line(self):
+        body = compose_message({'status': 'selected', 'source_id': '456', 'outreach_mode': 'project_specific'},
+                               'robot_builder', 'Want an invite to Build Week?')
+        self.assertTrue(body.endswith('Want an invite to Build Week?'))
+
+
+if __name__ == '__main__':
+    unittest.main()

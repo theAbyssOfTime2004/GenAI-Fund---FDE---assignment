@@ -91,6 +91,7 @@ def screen_discovered(llm_client, campaign_audience, discovered):
     assessments = {}
     screened = 0
     failed = 0
+    failed_ids = set()
     connection_broken = False
     for item in discovered:
         candidate_id = item['candidate_id']
@@ -101,6 +102,7 @@ def screen_discovered(llm_client, campaign_audience, discovered):
                 'Review the profile and posts manually.',
             )
             failed += 1
+            failed_ids.add(candidate_id)
             continue
         try:
             assessments[candidate_id] = llm_client.screen(
@@ -115,6 +117,7 @@ def screen_discovered(llm_client, campaign_audience, discovered):
                 'Review the profile and posts manually.',
             )
             failed += 1
+            failed_ids.add(candidate_id)
         except LLMError:
             assessments[candidate_id] = (
                 'Needs evidence',
@@ -122,9 +125,19 @@ def screen_discovered(llm_client, campaign_audience, discovered):
                 'Review the profile and posts manually.',
             )
             failed += 1
+            failed_ids.add(candidate_id)
 
     mode = 'unavailable' if screened == 0 and failed > 0 else 'ai'
-    return assessments, {'mode': mode, 'screened': screened, 'failed': failed, 'total': total}
+    return assessments, {'mode': mode, 'screened': screened, 'failed': failed, 'total': total,
+                         'failed_ids': failed_ids}
+
+
+def skipped_screening(discovered):
+    """The operator did not approve sharing public profiles with the AI provider."""
+    assessments = {item['candidate_id']: ('Needs evidence', 'AI screening was not approved for this run. '
+                   'Review the profile and posts yourself, or use Screen with AI later (no X cost).')
+                   for item in discovered}
+    return assessments, {'mode': 'skipped', 'screened': 0, 'failed': 0, 'total': len(discovered)}
 
 
 def load_campaign_candidates(db, campaign_id):
@@ -143,9 +156,12 @@ def load_campaign_candidates(db, campaign_id):
     return items
 
 
-def apply_screening(db, campaign_id, assessments):
+def apply_screening(db, campaign_id, assessments, keep_ids=()):
+    """Store labels. keep_ids failed this time: an earlier AI result for them is kept."""
     for candidate_id, (assessment, reason) in assessments.items():
         link = db.get(CampaignCandidate, (campaign_id, candidate_id))
+        if link is not None and candidate_id in keep_ids and link.reason.startswith('AI screen:'):
+            continue
         if link is not None:
             link.assessment = assessment
             link.reason = reason
@@ -156,6 +172,8 @@ def discovery_summary(user_count, post_count, stats):
     base = f'Received {user_count} profiles and {post_count} posts. Stored evidence and merged duplicate user IDs.'
     if stats['total'] == 0:
         return base
+    if stats['mode'] == 'skipped':
+        return base + ' AI screening was not approved for this run; accounts were saved as Needs evidence.'
     if stats['mode'] == 'unconfigured':
         return base + ' AI screening is not configured; accounts were saved as Needs evidence for manual review.'
     if stats['mode'] == 'unavailable':

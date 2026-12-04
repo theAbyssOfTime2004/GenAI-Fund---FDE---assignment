@@ -1,3 +1,3 @@
 {% extends "base.html" %}
-{% block title %}Action needs attention{% endblock %}
-{% block content %}<span class="eyebrow">NEEDS ATTENTION</span><h1>{{ title }}</h1><p class="lead">{{ message }}</p><a class="button secondary" href="/">Back to campaigns</a>{% endblock %}
+{% block title %}Something needs your attention{% endblock %}
+{% block content %}<span class="eyebrow">Something needs your attention</span><h1>{{ title }}</h1><p class="notice warn">{{ message }}</p><div class="actions"><a class="button secondary" href="javascript:history.back()">← Go back</a><a class="button ghost" href="/">Home</a></div>{% endblock %}

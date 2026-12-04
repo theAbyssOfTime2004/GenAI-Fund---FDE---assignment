@@ -12,6 +12,13 @@ def prepare_delivery(backend, recipient_id, body, allow_new=False, allow_unencry
     mode = capability(recipient_id) if capability else 'encrypted'
     if mode == 'none':
         raise ChatError('X reports that this recipient cannot receive messages from this sender.')
+    if getattr(backend, 'dm_only', False):
+        # Hosted mode: always a plain Direct Message (message request), never encrypted Chat.
+        if mode not in ('encrypted', 'unencrypted'):
+            raise ChatError('Recipient message capability could not be verified. No message was prepared.')
+        if not allow_unencrypted:
+            raise ChatError('Confirm that this is a normal X Direct Message (not end to end encrypted) before sending.')
+        return {'message_id': str(uuid.uuid4()), 'content': {'message': {'text': body}}, 'transport': 'direct_message'}
     if mode == 'unencrypted':
         if not allow_unencrypted:
             raise ChatError('X permits only an unencrypted message request to this recipient. '

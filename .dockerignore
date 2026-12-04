@@ -1,0 +1,12 @@
+.git
+.env
+.local
+.venv
+__pycache__
+*.pyc
+tests
+*.pdf
+*.png
+*.md
+!README.md
+INTERVIEW_MOCK_SCRIPT.md

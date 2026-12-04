@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import secrets
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -19,10 +20,35 @@ class Settings:
     llm_model: str = ''
     llm_base_url: str = 'https://api.openai.com/v1'
     llm_timeout_seconds: float = 120.0
+    # Hosted mode: app login required, X connected from the browser, messages sent
+    # through the Direct Messages API (no Chat passcode or encryption SDK needed).
+    hosted: bool = False
+    public_url: str = ''
+    admin_username: str = ''
+    admin_password: str = field(default='', repr=False)
 
     @property
     def llm_configured(self) -> bool:
         return bool(self.llm_api_key and self.llm_model)
+
+    @property
+    def public_host(self) -> str:
+        return urlsplit(self.public_url).hostname or '' if self.public_url else ''
+
+    @property
+    def allowed_hosts(self) -> list:
+        hosts = ['127.0.0.1', 'localhost', 'testserver']
+        if self.public_host:
+            hosts.append(self.public_host)
+        return hosts
+
+    @property
+    def secure_cookies(self) -> bool:
+        return self.public_url.startswith('https://')
+
+    @property
+    def account_path(self) -> Path:
+        return self.data_dir / 'x_account.json'
 
     @property
     def token_path(self) -> Path:
@@ -71,11 +97,19 @@ def load_settings(root: Path = ROOT) -> Settings:
     data_dir = Path(values.get('APP_DATA_DIR', str(root / '.local')))
     if not data_dir.is_absolute():
         data_dir = root / data_dir
+    hosted = values.get('APP_MODE', 'local').strip().lower() == 'hosted'
+    public_url = values.get('APP_PUBLIC_URL', '').strip().rstrip('/')
+    if public_url and not urlsplit(public_url).hostname:
+        raise ValueError('APP_PUBLIC_URL must be a full URL such as https://outreach.example.com')
+    default_redirect = (public_url + '/auth/x/callback') if public_url else 'http://127.0.0.1:3000/auth/x/callback'
     return Settings(
         root=root, data_dir=data_dir,
         database_url='sqlite:///' + (data_dir / 'outreach.sqlite3').as_posix(),
         client_id=values.get('X_CLIENT_ID', ''), client_secret=values.get('X_CLIENT_SECRET', ''),
-        redirect_uri=values.get('X_REDIRECT_URI', 'http://127.0.0.1:3000/auth/x/callback'),
+        redirect_uri=values.get('X_REDIRECT_URI') or default_redirect,
+        hosted=hosted, public_url=public_url,
+        admin_username=values.get('ADMIN_USERNAME', '').strip(),
+        admin_password=values.get('ADMIN_PASSWORD', ''),
         llm_api_key=values.get('LLM_API_KEY', ''), llm_model=values.get('LLM_MODEL', ''),
         llm_base_url=values.get('LLM_BASE_URL', 'https://api.openai.com/v1').rstrip('/'),
         llm_timeout_seconds=_parse_timeout(values.get('LLM_TIMEOUT_SECONDS'), 120.0, 'LLM_TIMEOUT_SECONDS'),

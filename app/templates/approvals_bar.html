@@ -1,15 +1,16 @@
-{# Session approvals for repetitive, non-sending actions. Expects `scopes`, a list of APPROVAL_SCOPES keys. #}
+{# Session approvals for repeated actions that are not sends. Expects `scopes`. #}
 {% set here = request.url.path ~ ('?' ~ request.url.query if request.url.query else '') %}
-<section class="approvals" id="approvals" aria-label="Session approvals">
-  <div class="approvals-head"><span class="eyebrow">SESSION APPROVALS</span><span class="help">Approve once instead of ticking every action. Ends after {{ approval_minutes }} minutes, on app restart, or when you revoke it. Sending a message always needs its own confirmation.</span></div>
+<details class="approvals" id="approvals"{% if not (scopes|select('in', approvals)|list) %}{% endif %}>
+  <summary>Approve once for {{ approval_minutes }} minutes{% set on = scopes|select('in', approvals)|list %}{% if on %} · <span class="tag good">{{ on|length }} on</span>{% endif %}</summary>
+  <p class="help">Saves you ticking the same box every time. Ends after {{ approval_minutes }} minutes, when the app restarts, or when you turn it off. Sending a message always asks you separately.</p>
   {% for scope in scopes %}{% set info = approval_scopes[scope] %}
-  <div class="approval{% if approvals[scope] %} on{% endif %}">
-    <div class="approval-text"><strong>{{ info.title }}</strong><p class="help">{{ info.detail }}</p></div>
+  <div class="approval">
+    <div><strong>{{ info.title }}</strong><p class="help">{{ info.detail }}</p></div>
     <form method="post" action="{{ '/approvals/revoke' if approvals[scope] else '/approvals' }}">
       <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="scope" value="{{ scope }}"><input type="hidden" name="next" value="{{ here }}">
-      {% if approvals[scope] %}<span class="tag">Approved · {{ approvals[scope] }} min left</span><button class="button secondary" type="submit">Revoke</button>
+      {% if approvals[scope] %}<span class="tag good">On · {{ approvals[scope] }} min left</span><button class="button secondary" type="submit">Turn off</button>
       {% else %}<button class="button secondary" type="submit">Approve for {{ approval_minutes }} min</button>{% endif %}
     </form>
   </div>
   {% endfor %}
-</section>
+</details>

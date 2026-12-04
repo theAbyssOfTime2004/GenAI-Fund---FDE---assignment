@@ -29,7 +29,7 @@ class XClient:
         if response.status_code >= 400:
             hints = {
                 400: 'X rejected the query. Check the query syntax and available search operators.',
-                401: 'X authorization expired or was revoked. Reconnect with the CLI.',
+                401: 'X authorization expired or was revoked. Reconnect X in Settings.',
                 402: 'X credits are unavailable. Check your Developer Console balance.',
                 403: 'X denied this request. Check scopes, endpoint access and account restrictions.',
                 404: 'X resource was not found or is not accessible to this account.',
@@ -62,11 +62,11 @@ class XClient:
             try:
                 tokens = json.loads(self.settings.token_path.read_text(encoding='utf-8'))
             except (OSError, ValueError):
-                raise XApiError('No readable OAuth token. Connect with python x_probe.py connect first.') from None
+                raise XApiError('X is not connected. Open Settings and click Connect X.') from None
             scopes = set(tokens.get('scope', '').split())
             required = required_scopes if required_scopes is not None else {'users.read', 'tweet.read'}
             if not required.issubset(scopes):
-                raise XApiError('The saved token lacks required scopes: ' + ', '.join(sorted(required)) + '. Reconnect with the CLI.')
+                raise XApiError('The saved token lacks required scopes: ' + ', '.join(sorted(required)) + '. Reconnect X in Settings.')
             if tokens.get('expires_at', 0) > time.time() + 60:
                 return tokens['access_token']
             if not tokens.get('refresh_token') or not self.settings.oauth_configured:
@@ -76,7 +76,7 @@ class XClient:
                 data={'grant_type': 'refresh_token', 'refresh_token': tokens['refresh_token']})
             refreshed = self._decode(response)
             if not refreshed.get('access_token'):
-                raise XApiError('X did not return a refreshed token. Reconnect with the CLI.')
+                raise XApiError('X did not return a refreshed token. Reconnect X in Settings.')
             refreshed.setdefault('refresh_token', tokens['refresh_token'])
             refreshed.setdefault('scope', tokens.get('scope', ''))
             refreshed['expires_at'] = time.time() + refreshed.get('expires_in', 7200)
@@ -101,7 +101,54 @@ class XClient:
     def add_conversation_keys(self, sender_id, recipient_id, payload):
         return self._chat_write(sender_id, recipient_id, payload, 'keys')
 
-    def send_direct_message(self,sender_id,recipient_id,text):
+    def save_tokens(self, tokens):
+        """Store OAuth tokens atomically, readable only by this app's user."""
+        import os
+        tokens = dict(tokens)
+        tokens['expires_at'] = time.time() + tokens.get('expires_in', 7200)
+        with TOKEN_LOCK:
+            self.settings.data_dir.mkdir(parents=True, exist_ok=True)
+            temporary = self.settings.token_path.with_suffix('.connect.tmp')
+            temporary.write_text(json.dumps(tokens), encoding='utf-8')
+            try:
+                os.chmod(temporary, 0o600)
+            except OSError:
+                pass
+            temporary.replace(self.settings.token_path)
+
+    def exchange_code(self, code, verifier):
+        """Finish the browser OAuth flow (PKCE) and save the tokens. One token request."""
+        if not self.settings.oauth_configured:
+            raise XApiError('X app credentials are missing. Set X_CLIENT_ID and X_CLIENT_SECRET.')
+        try:
+            with httpx.Client(timeout=25, transport=self.transport, follow_redirects=False) as client:
+                tokens = self._decode(client.post('https://api.x.com/2/oauth2/token',
+                    auth=(self.settings.client_id, self.settings.client_secret),
+                    data={'grant_type': 'authorization_code', 'code': code,
+                          'redirect_uri': self.settings.redirect_uri, 'code_verifier': verifier}))
+        except httpx.RequestError:
+            raise XApiError('Could not reach X to finish connecting. Try Connect X again.') from None
+        if not tokens.get('access_token'):
+            raise XApiError('X did not return an access token. Try Connect X again.')
+        self.save_tokens(tokens)
+
+    def whoami(self):
+        """The connected account: one user read."""
+        data = self.get('users/me', {'user.fields': 'name,username,profile_image_url'}, {'users.read'}).get('data', {})
+        if not str(data.get('id', '')).isdigit():
+            raise XApiError('X did not return the connected account.')
+        return {'id': str(data['id']), 'username': str(data.get('username', '')),
+                'name': str(data.get('name', '')), 'image': str(data.get('profile_image_url', ''))}
+
+    def disconnect(self):
+        with TOKEN_LOCK:
+            for path in (self.settings.token_path, self.settings.account_path):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+
+    def send_direct_message(self,sender_id,recipient_id,text,allowed_modes=('unencrypted',)):
         if not isinstance(text,str) or not 1<=len(text)<=2000:
             raise XApiError('Invalid approved message text.')
         try:
@@ -113,8 +160,8 @@ class XClient:
                     raise XApiError('Connected sender changed. No DM was sent.')
                 capability=self._decode(client.get(f'https://api.x.com/2/chat/conversations/{recipient_id}',
                     params=CAPABILITY_FIELDS,headers=headers))
-                if recipient_capability(capability,sender_id,recipient_id)!='unencrypted':
-                    raise XApiError('Unencrypted Direct Messages route is not permitted for this recipient. No DM was sent.')
+                if recipient_capability(capability,sender_id,recipient_id) not in allowed_modes:
+                    raise XApiError('X does not allow a Direct Message to this person right now. No DM was sent.')
                 return self._decode(client.post(f'https://api.x.com/2/dm_conversations/with/{recipient_id}/messages',
                     headers=headers,json={'text':text}))
         except httpx.RequestError:

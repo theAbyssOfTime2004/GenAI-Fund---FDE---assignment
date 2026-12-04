@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Sign in{% endblock %} · GenAI Fund Outreach</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='app.css') }}">
+</head>
+<body><main class="auth-page"><div class="auth-card">
+  <div class="brand"><span class="brand-mark">G</span><span>GenAI Fund<br><span class="help">Outreach</span></span></div>
+  {% block content %}{% endblock %}
+</div></main></body>
+</html>

@@ -1,0 +1,34 @@
+# One small server: the app plus Caddy for free automatic HTTPS (Let's Encrypt).
+# Usage: see DEPLOY.md.  docker compose up -d --build
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      APP_MODE: hosted
+      APP_DATA_DIR: /data
+    volumes:
+      - outreach-data:/data
+    expose:
+      - "3000"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - app
+
+volumes:
+  outreach-data:
+  caddy-data:
+  caddy-config:

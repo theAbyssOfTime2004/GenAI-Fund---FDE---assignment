@@ -23,7 +23,7 @@ class FlowState(TypedDict, total=False):
     result: dict
 
 
-def validate_message(result, selection):
+def validate_message(result, selection, invitation=DM_INVITATION):
     if not isinstance(result, dict) or set(result) != {'opening', 'claims'}:
         raise LLMError('Invalid message shape.')
     body, claims = result['opening'], result['claims']
@@ -45,7 +45,7 @@ def validate_message(result, selection):
                 or not isinstance(claim['quote'], str) or not claim['quote'].strip()
                 or claim['quote'] not in selection['quote']):
             raise LLMError('Claim text or evidence could not be verified.')
-    return {'body': body.strip() + '\n\n' + DM_INVITATION, 'claims': claims}
+    return {'body': body.strip() + '\n\n' + (invitation or DM_INVITATION), 'claims': claims}
 
 
 def validate_review(result):
@@ -67,6 +67,7 @@ def run_workflow(client, payload, username, record=None):
     incomplete runs interrupted on restart; an operator deliberately starts anew.
     """
     events = []
+    invitation = payload.get('invitation') or DM_INVITATION
 
     def emit(step, **details):
         events.append({'step': step, **details})
@@ -95,7 +96,8 @@ def run_workflow(client, payload, username, record=None):
         selection = state['selection']
         source = next(item for item in payload['sources'] if item['source_id'] == selection['source_id'])
         request = {'sender': {'name': 'GenAI Fund'}, 'recipient_handle': username,
-                   'evidence': selection, 'outreach_mode': selection['outreach_mode'], 'source_kind': source['kind']}
+                   'evidence': selection, 'outreach_mode': selection['outreach_mode'], 'source_kind': source['kind'],
+                   'campaign_goal': payload.get('goal', '')}
         if state.get('repaired'):
             request['repair_issues'] = state['issues']
         step = 'repair' if state.get('repaired') else 'write'
@@ -105,7 +107,7 @@ def run_workflow(client, payload, username, record=None):
             emit(step, outcome='provider_error')
             return {'mode': 'fallback', 'candidate': None}
         try:
-            candidate = validate_message(raw, selection)
+            candidate = validate_message(raw, selection, invitation)
         except LLMError as exc:
             emit(step, outcome='invalid_output', detail=str(exc))
             return {'candidate': None, 'issues': ['invalid_output: ' + str(exc)], 'mode': 'invalid'}
@@ -117,7 +119,7 @@ def run_workflow(client, payload, username, record=None):
         try:
             result = validate_review(client.review({'sender': {'name': 'GenAI Fund'},
                 'audience': payload['audience'], 'source': source, 'evidence': state['selection'],
-                'candidate': state['candidate']}))
+                'invitation': invitation, 'candidate': state['candidate']}))
         except LLMError:
             emit('review', outcome='unavailable_or_invalid')
             return {'mode': 'fallback'}
@@ -132,7 +134,7 @@ def run_workflow(client, payload, username, record=None):
     def finish(state):
         selection = state['selection']
         fallback = state['mode'] != 'pass'
-        result = {**selection, 'body': compose_message(selection, username) if fallback else state['candidate']['body'],
+        result = {**selection, 'body': compose_message(selection, username, invitation) if fallback else state['candidate']['body'],
                   'claims': [] if fallback else state['candidate']['claims'],
                   'mode': 'template_fallback' if fallback else 'ai_written',
                   'human_review_required': True}

@@ -27,6 +27,21 @@ class Campaign(Base):
     test_attestation: Mapped[str] = mapped_column(Text, default='')
     # Archived campaigns keep all history but are hidden from the dashboard and read-only until restored.
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # What the campaign wants from these people, and the closing line added to every message.
+    goal: Mapped[str] = mapped_column(Text, default='')
+    call_to_action: Mapped[str] = mapped_column(Text, default='')
+
+
+class User(Base):
+    """App login for hosted mode. Passwords are stored as scrypt hashes only."""
+    __tablename__ = 'users'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(60), unique=True)
+    password_hash: Mapped[str] = mapped_column(Text)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=True)
+    failed_logins: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Candidate(Base):
