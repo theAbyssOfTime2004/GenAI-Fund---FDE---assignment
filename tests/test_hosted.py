@@ -38,6 +38,9 @@ class FakeHostedX:
             if path.exists():
                 path.unlink()
 
+    def lookup_test_account(self, handle):
+        return {'id': RECIPIENT, 'username': handle, 'name': 'My second account', 'description': ''}
+
     # reads
     def discover(self, source_type, source_value):
         return ([{'id': RECIPIENT, 'username': 'robot_builder', 'name': 'Robo Builder',
@@ -345,3 +348,38 @@ class StopHintTests(unittest.TestCase):
             self.assertTrue(may_ask_to_stop(text), text)
         for text in ('Sounds great, happy to chat!', 'Yes, send me the details', ''):
             self.assertFalse(may_ask_to_stop(text), text)
+
+
+class OwnAccountTestTests(HostedBase):
+    def test_two_test_sends_to_my_own_account_with_fresh_messages(self):
+        from app.models import ContactPermission
+        self.ready()
+        self.connect()
+        created = self.client.post('/controlled-tests', data={'csrf': self.csrf('/controlled-tests/new'),
+            'name': 'Test with my own accounts', 'handle': '@my_b_account',
+            'attestation': 'This is my own second X account.', 'confirm_owned': 'yes', 'confirm_lookup': 'yes'},
+            follow_redirects=False)
+        draft_url = created.headers['location']
+        for round_number in (1, 2):
+            page = self.client.get(draft_url).text
+            body = re.search(r'<textarea id="body"[^>]*>([^<]*)</textarea>', page).group(1)
+            self.assertIn('CONTROLLED TEST #', body)
+            draft_id = re.search(r'name="draft_id" value="(\d+)"', page).group(1)
+            self.client.post(draft_url, data={'csrf': self.csrf(draft_url), 'action': 'save', 'body': body,
+                                              'draft_id': draft_id, 'generation_id': '0'})
+            draft_id = re.search(r'name="draft_id" value="(\d+)"', self.client.get(draft_url).text).group(1)
+            self.client.post(draft_url, data={'csrf': self.csrf(draft_url), 'action': 'approved', 'draft_id': draft_id})
+            page = self.client.get(draft_url).text
+            self.assertIn('Send to @my_b_account', page)
+            part = page.split('/send"')[1]
+            form = {key: re.search(rf'name="{key}" value="([^"]*)"', part).group(1)
+                    for key in ('csrf', 'sender_id', 'draft_id', 'body_digest', 'confirm_send', 'delivery_route',
+                                'allow_unencrypted')} | {'confirm_controlled': 'yes'}
+            self.assertTrue(form['confirm_send'].startswith('TEST TO'))
+            path = draft_url.split('/draft')[0]
+            sent = self.client.post(path + '/send', data=form)
+            self.assertEqual(sent.status_code, 200)
+            self.assertEqual(len(self.x.sent), round_number)
+        self.assertNotEqual(self.x.sent[0][2], self.x.sent[1][2])  # every test message is different
+        with self.client.app.state.sessions() as db:
+            self.assertEqual(db.get(ContactPermission, (SENDER, RECIPIENT)).status, 'consented')

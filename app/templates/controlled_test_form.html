@@ -1,15 +1,21 @@
 {% extends "base.html" %}
-{% block title %}Controlled delivery test{% endblock %}
-{% block content %}<a class="back" href="/">← All campaigns</a><h1>Controlled delivery test</h1>
-<p class="lead">Resolve your own recipient account directly. No search results, robotics bio or project posts are required.</p>
-{% with scopes=['x_reads'] %}{% include "approvals_bar.html" %}{% endwith %}
+{% block title %}Test with my own accounts{% endblock %}
+{% block content %}<a class="back" href="/settings">← Settings</a>
+<span class="eyebrow">Test</span><h1>Test with your own accounts</h1>
+<p class="lead">Send a test message from the connected X account{% if x_status and x_status.unlocked %} (<strong>@{{ x_status.username }}</strong>){% endif %} to another X account <strong>you own</strong>. Then reply from that account and check that the app sees the reply.</p>
 <form class="panel form-panel" method="post" action="/controlled-tests"><input type="hidden" name="csrf" value="{{ csrf }}">
 {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
-<label for="name">Test campaign name</label><input id="name" name="name" maxlength="100" required value="{{ values.get('name', 'A to B - controlled delivery test') }}">
-<label for="handle">Recipient account B handle</label><input id="handle" name="handle" maxlength="16" required placeholder="@my_test_account" value="{{ values.get('handle', '') }}">
-<label for="attestation">How do you control this recipient account?</label><textarea id="attestation" name="attestation" minlength="10" maxlength="1500" required placeholder="I can log into this account and will use it to check receipt and reply to this test.">{{ values.get('attestation', '') }}</textarea>
-<label class="checkbox"><input type="checkbox" name="confirm_owned" value="yes" required><span>I control this recipient account and agree to receive these test messages. This is not a stranger or an investment candidate qualification.</span></label>
-{% if approvals.x_reads %}<p class="approved-note">✓ Covered by your session approval for X API reads ({{ approvals.x_reads }} min left). <a href="#approvals">Review or revoke</a></p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_lookup" value="yes" required><span>I approve one X profile lookup to resolve this exact handle to its numeric account ID. No posts are searched and no messages are sent by this action.</span></label>{% endif %}
-<p class="notice">Next: inspect B's resolved ID, compose a test message, save and approve it, unlock A, and record sender-specific contact permission. Sending requires separate confirmation.</p>
-<p class="help">A prior accepted CLI/web message does not require deleting the ledger: this mode permits a distinct, newly approved controlled test. Unknown prior outcomes still block sending. To repeat a successful test, change the message or test marker and approve the new revision.</p>
-<button class="button">Resolve account &amp; prepare test</button></form>{% endblock %}
+<label for="handle">Your other X account</label><input id="handle" name="handle" maxlength="16" required placeholder="@my_second_account" value="{{ values.get('handle', '') }}">
+<input type="hidden" name="name" value="{{ values.get('name', 'Test with my own accounts') }}">
+<label for="attestation">How do you control it?</label><textarea id="attestation" name="attestation" minlength="10" maxlength="1500" required>{{ values.get('attestation', 'This is my own second X account. I can sign in to it to check and reply to test messages.') }}</textarea>
+<label class="checkbox"><input type="checkbox" name="confirm_owned" value="yes" required><span>I own this account and agree to receive test messages on it. It is not someone else's account.</span></label>
+{% if approvals.x_reads %}<p class="approved-note">✓ Covered by your session approval for X API reads ({{ approvals.x_reads }} min left).</p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_lookup" value="yes" required checked><span>OK to look up this handle on X (one profile read). No message is sent yet.</span></label>{% endif %}
+<div class="actions"><button class="button big" data-busy="Looking up the account…">Continue →</button></div>
+<details class="more"><summary>What happens next</summary><ol class="help">
+  <li>The app finds the account on X and opens a test message page.</li>
+  <li>Save and approve the test message (it is prefilled).</li>
+  <li>Tick the box and click Send.</li>
+  <li>Sign in to your other account at <code>x.com/i/chat</code>. If it doesn't follow the sender, look under <strong>Requests</strong>. Accept and reply.</li>
+  <li>Come back, open the conversation and click <strong>Check for replies</strong>.</li>
+</ol><p class="help">To test again, save and approve a new message on the same page. Each test message must be different. An unconfirmed send blocks further tests until you check X.</p></details>
+</form>{% endblock %}

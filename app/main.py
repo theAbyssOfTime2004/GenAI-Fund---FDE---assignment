@@ -947,7 +947,10 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             'chat': chat_status, 'tracking': tracking, 'permission': permission, 'attempts': attempts, 'permission_history': permission_history,
             'conversation_setups': setups,
             'test_attempts': test_attempts,
-            'test_message': f'CONTROLLED TEST #{campaign_id}: This is a message between my own test accounts. Please reply TEST-REPLY-{campaign_id}.',
+            # A new marker for every try, so a repeat test never repeats an earlier message.
+            'test_message': (f'CONTROLLED TEST #{campaign_id}.{(history[0].revision + 1) if history else 1} '
+                             f'({datetime.now(timezone.utc).strftime("%d %b %H:%M")} UTC): this is a test between my own '
+                             f'accounts. Please reply TEST-REPLY-{campaign_id}.'),
             'body_digest': body_digest(current.body) if current else ''})
 
     @app.post('/campaigns/{campaign_id}/candidates/{candidate_id}/permission')

@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Message for @{{ candidate.username }}{% endblock %}
 {% block content %}
+{# Draft revisions already used for a send; a used test message is replaced by a fresh one. #}
+{% set sent_test_ids = (attempts + test_attempts)|map(attribute='draft_id')|list %}
 <a class="back" href="/campaigns/{{ campaign.id }}?state=shortlisted">← {{ campaign.name }}</a>
 <div class="topline"><div><span class="eyebrow">Message</span><h1>Message for @{{ candidate.username }}</h1>
 <p class="lead">{{ candidate.name }} · <a href="https://x.com/{{ candidate.username }}" target="_blank" rel="noopener noreferrer">Open on X ↗</a></p></div></div>
@@ -45,7 +47,7 @@
       <details><summary>Evidence for this unsaved suggestion</summary>{% for source in proposal_sources %}<blockquote>{{ source.text }}</blockquote><a href="{{ source.url }}" target="_blank" rel="noopener noreferrer">{{ source.kind }} source ↗</a>{% endfor %}</details>{% endif %}
       <form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="draft_id" value="{{ draft.id if draft else 0 }}"><input type="hidden" name="generation_id" value="{{ proposal.id if proposal else 0 }}">
         <label for="body">{{ 'Suggested message' if proposal else 'Message' }} <span class="help">(max 2000 characters)</span></label>
-        <textarea id="body" name="body" rows="9" maxlength="2000" required>{{ proposal.display_result.body if proposal else (draft.body if draft else (test_message if campaign.is_controlled_test else ('Hi @' ~ candidate.username ~ ', \n\n' ~ (campaign.call_to_action or default_invitation)))) }}</textarea>
+        <textarea id="body" name="body" rows="9" maxlength="2000" required>{{ proposal.display_result.body if proposal else ((test_message if (not draft or draft.status == 'approved' and sent_test_ids and draft.id in sent_test_ids) else draft.body) if campaign.is_controlled_test else (draft.body if draft else ('Hi @' ~ candidate.username ~ ', \n\n' ~ (campaign.call_to_action or default_invitation)))) }}</textarea>
         {% if not campaign.is_controlled_test %}<p class="help">Ends with your campaign's closing line. Only say what their public posts support.</p>{% endif %}
         <div class="actions"><button class="button" type="submit" name="action" value="save" {% if link.review_state != 'shortlisted' or (not evidence and not sources and not proposal_sources and not campaign.is_controlled_test and not candidate.bio) or campaign.archived_at %}disabled{% endif %}>Save message</button>
         {% if proposal %}<button class="button ghost" form="discard-form" type="submit">Discard suggestion</button>{% endif %}</div>
