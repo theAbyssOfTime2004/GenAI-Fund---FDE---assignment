@@ -135,7 +135,7 @@ def screen_discovered(llm_client, campaign_audience, discovered):
 def skipped_screening(discovered):
     """The operator did not approve sharing public profiles with the AI provider."""
     assessments = {item['candidate_id']: ('Needs evidence', 'AI screening was not approved for this run. '
-                   'Review the profile and posts yourself, or use Screen with AI later (no X cost).')
+                   'Review the profile and posts yourself, or use Re-check these people with AI later (no X cost).')
                    for item in discovered}
     return assessments, {'mode': 'skipped', 'screened': 0, 'failed': 0, 'total': len(discovered)}
 

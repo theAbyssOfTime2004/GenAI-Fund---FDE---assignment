@@ -17,10 +17,9 @@
 {% if campaign.is_controlled_test %}
 <section class="panel"><h2>Your own test account</h2><p class="muted">This campaign tests sending and replies between accounts you own. It does not judge fit.</p><p>{{ campaign.test_attestation }}</p></section>
 {% elif not campaign.archived_at %}
-<{{ 'details' if rows else 'section' }} class="panel" id="find"{% if rows and request.query_params.get('edit') %} open{% endif %}>
-  {% if rows %}<summary>⌕ Find more people or edit this campaign</summary>{% endif %}
-  <div class="topline" style="margin:{{ '12px 0 0' if rows else '0' }}"><div><h2>{{ 'Find more people' if rows else 'Step 1 · Find people' }}</h2>
-  <p class="help">{% if campaign.source_type == 'topic' %}Reads one page of up to 10 recent posts and their authors (about $0.15 on X).{% else %}Reads up to 3 accounts and 5 posts each.{% endif %} No messages are sent.</p></div></div>
+<section class="panel" id="find">
+  <div class="topline" style="margin:0"><div><h2>Step 1 · Find people on X</h2>
+  <p class="help">{{ 'Searches X again with this campaign\'s search and adds new people to the list below.' if rows else 'Searches X and adds the people found to the list below.' }} {% if campaign.source_type == 'topic' %}Reads up to 10 recent posts and their authors (about $0.15 on X).{% else %}Reads up to 3 accounts and 5 posts each.{% endif %} No messages are sent.</p></div></div>
   <p class="break"><code>{{ campaign.source_value }}</code> <a class="help" href="?edit=1#find">Edit search</a></p>
   {% if campaign.discovery_cursor and campaign.discovery_cursor_query == campaign.source_value %}<p class="help">Next click fetches the <strong>next page</strong> of results, so you get new people.</p>{% endif %}
   <form method="post" action="/campaigns/{{ campaign.id }}/discover"><input type="hidden" name="csrf" value="{{ csrf }}">
@@ -28,6 +27,8 @@
     {% if llm_configured %}{% if approvals.ai_share %}<p class="approved-note">✓ AI sorting is covered by your session approval for AI ({{ approvals.ai_share }} min left).</p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_ai_screen" value="yes" checked><span>Let AI sort the people found (shares their public profile and posts with the AI provider).</span></label>{% endif %}{% endif %}
     <div class="actions"><button class="button{% if not rows %} big{% endif %}" type="submit" data-busy="Searching X and sorting people…">{{ 'Find more people' if rows else 'Find people' }} ↗</button><span class="help">Takes up to a minute.</span></div>
   </form>
+  {% if runs %}<div class="notice {% if runs[0].status in ['failed', 'interrupted'] %}error{% endif %}" role="status"><strong>Latest run: {{ runs[0].status|label }}</strong><br>{{ runs[0].summary or 'Still running. Refresh this page in a moment.' }}</div>{% endif %}
+  <details class="more"{% if request.query_params.get('edit') %} open{% endif %}><summary>More options: AI search ideas, edit the search or campaign</summary>
   {% if llm_configured %}
   <form method="post" action="/campaigns/{{ campaign.id }}/suggest-searches" class="notice" style="margin-top:14px">
     <input type="hidden" name="csrf" value="{{ csrf }}">{% if not approvals.ai_share %}<input type="hidden" name="confirm_ai" value="yes">{% endif %}
@@ -35,9 +36,8 @@
     <div class="actions" style="margin-top:6px"><button class="button secondary" type="submit" data-busy="AI is writing searches…">✦ Suggest searches with AI</button><span class="help">Shares that public text with the AI provider. No X cost. Takes up to a minute.</span></div>
   </form>
   {% endif %}
-  {% if runs %}<div class="notice {% if runs[0].status in ['failed', 'interrupted'] %}error{% endif %}" role="status"><strong>Latest run: {{ runs[0].status|label }}</strong><br>{{ runs[0].summary or 'Still running. Refresh this page in a moment.' }}</div>{% endif %}
   {% with scopes=['x_reads', 'ai_share'] if llm_configured else ['x_reads'] %}{% include "approvals_bar.html" %}{% endwith %}
-  <details class="more"{% if request.query_params.get('edit') %} open{% endif %}><summary>Edit the search, who, goal and closing line</summary>
+    <h3 style="margin-top:18px">Edit the search, who, goal and closing line</h3>
     <form method="post" action="/campaigns/{{ campaign.id }}/details"><input type="hidden" name="csrf" value="{{ csrf }}">
       <label>Where should the app look?</label>
       <label class="choice"><input type="radio" name="source_type" value="topic" {% if campaign.source_type != 'seeds' %}checked{% endif %}><span>Search a topic on X</span></label>
@@ -53,7 +53,7 @@
       <button class="button secondary" type="submit">Save details</button>
     </form>
   </details>
-</{{ 'details' if rows else 'section' }}>
+</section>
 {% endif %}
 
 {% if ideas and not campaign.archived_at %}
@@ -76,12 +76,13 @@
 {% if rows and runs and not campaign.is_controlled_test %}
   {% set last = runs[0] %}
   {% if last.status in ['failed', 'interrupted'] %}<div class="notice error" role="status"><strong>Latest run: {{ last.status|label }}</strong><br>{{ last.summary }}</div>
-  {% elif 'AI screening was unavailable' in last.summary or 'left as Needs evidence (AI unavailable)' in last.summary %}<div class="notice warn" role="status"><strong>AI could not sort these people.</strong> The AI service did not answer, so everyone is marked “Needs evidence”. This is not a judgment about them. When AI is running again, click <strong>Sort again with AI</strong> below (no X cost).</div>{% endif %}
+  {% elif 'AI screening was unavailable' in last.summary or 'left as Needs evidence (AI unavailable)' in last.summary %}<div class="notice warn" role="status"><strong>AI could not sort these people.</strong> The AI service did not answer, so everyone is marked “Needs evidence”. This is not a judgment about them. When AI is running again, click <strong>Re-check these people with AI</strong> below (no X cost).</div>{% endif %}
 {% endif %}
 <div class="section-heading"><h2>{{ 'People' if campaign.is_controlled_test else 'Step 2 · Choose who to contact' }}</h2>
   <div class="actions" style="margin:0"><span class="help">{{ ('AI screen · ' ~ llm_model) if llm_configured else 'AI screening not configured' }} · Human review required</span>
-  {% if rows and not campaign.is_controlled_test and not campaign.archived_at and llm_configured %}<form method="post" action="/campaigns/{{ campaign.id }}/rescreen"><input type="hidden" name="csrf" value="{{ csrf }}">{% if not approvals.ai_share %}<input type="hidden" name="confirm_ai" value="yes">{% endif %}<button class="button ghost" type="submit" data-busy="AI is sorting people…" title="Shares public profiles and posts with the AI provider. No X cost.">↻ Sort again with AI (shares public profiles)</button></form>{% endif %}</div>
+  {% if rows and not campaign.is_controlled_test and not campaign.archived_at and llm_configured %}<form method="post" action="/campaigns/{{ campaign.id }}/rescreen"><input type="hidden" name="csrf" value="{{ csrf }}">{% if not approvals.ai_share %}<input type="hidden" name="confirm_ai" value="yes">{% endif %}<button class="button ghost" type="submit" data-busy="AI is re-checking these people…" title="Shares the saved public profiles and posts with the AI provider. No X cost.">↻ Re-check these people with AI</button></form>{% endif %}</div>
 </div>
+{% if rows and not campaign.is_controlled_test and not campaign.archived_at and llm_configured %}<p class="help" style="margin-top:-6px">“Re-check these people with AI” reads the people already in this list again and updates their labels. It does not search X or find new people (use <a href="#find">Find people</a> for that), and costs no X credits.</p>{% endif %}
 {% if request.query_params.get('rescreened') is not none %}<div class="notice {% if request.query_params.get('screen_error') %}warn{% else %}ok{% endif %}" role="status">{% if request.query_params.get('screen_error') %}AI screened {{ request.query_params.get('rescreened') }}/{{ request.query_params.get('total') }} saved accounts; the rest kept their earlier label (0 X API calls).{% else %}Screened {{ request.query_params.get('rescreened') }}/{{ request.query_params.get('total') }} saved accounts with AI using stored evidence (0 X API calls).{% endif %}</div>{% endif %}
 
 {% if not rows %}

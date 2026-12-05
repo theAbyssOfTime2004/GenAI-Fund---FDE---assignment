@@ -98,7 +98,7 @@ Check actual charges in the X developer console:
 | Problem | Fix |
 | --- | --- |
 | Connect X says `unauthorized_client` | `X_CLIENT_SECRET` in `.env` is old or wrong; copy the OAuth 2.0 secret again |
-| Everyone is "Not sorted by AI" | The AI server is not reachable; start it, then **Sort again with AI** (no X cost) |
+| Everyone is "Not sorted by AI" | The AI server is not reachable; start it, then **Re-check these people with AI** (no X cost) |
 | A search finds 0 to 2 people | Remove places or the "own work" option; X matches exact words from the last 7 days |
 | Page error after an update | Restart the app; Python changes load only at start |
 | Message not visible to the recipient | It is under **Requests** in their X Chat until they accept it |
