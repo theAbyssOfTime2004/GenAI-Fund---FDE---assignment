@@ -234,3 +234,16 @@ class PlainJsonModeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {'LLM_JSON_MODE': 'weird'}):
             with self.assertRaises(ValueError):
                 load_settings(Path(root))
+
+
+class ServerErrorBodyTests(unittest.TestCase):
+    def test_memory_abort_in_a_200_reply_gets_a_clear_message(self):
+        import httpx
+        from app.llm import LLMClient
+        settings = Settings(ROOT, Path(tempfile.gettempdir()), 'sqlite://', '', '', '', llm_api_key='k',
+                            llm_model='m', llm_base_url='http://127.0.0.1:8000/v1')
+        body = {'error': {'message': 'Request aborted: process memory limit exceeded (usage 22.4 GB)'}}
+        client = LLMClient(settings, httpx.MockTransport(lambda request: httpx.Response(200, json=body)))
+        with self.assertRaises(LLMError) as caught:
+            client.screen('Robotics founder', [])
+        self.assertIn('ran out of memory', str(caught.exception))

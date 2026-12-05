@@ -1,5 +1,6 @@
 """One bounded Chat Completions request; no automatic retry or private DM input."""
 import json
+import re
 from urllib.parse import urlsplit
 
 import httpx
@@ -495,7 +496,16 @@ class LLMClient:
                            429: 'AI rate limit or quota reached.'}.get(response.status_code,
                            'AI provider could not complete the request.')
                 raise LLMError(message + ' No automatic retry was made; usage may have been billed.')
-            choice = response.json()['choices'][0]
+            data = response.json()
+            if isinstance(data, dict) and data.get('error') and not data.get('choices'):
+                # Some local servers answer 200 with an error body, e.g. oMLX aborting a
+                # request under memory pressure. Say what happened instead of "invalid".
+                detail = str(data['error'].get('message', '') if isinstance(data['error'], dict) else data['error'])
+                if re.search(r'memory|aborted|ceiling', detail, re.I):
+                    raise LLMError('The AI server ran out of memory and stopped this request. '
+                                   'Close other apps and try again, or use a smaller model.')
+                raise LLMError('The AI server returned an error and no answer. Try again in a moment.')
+            choice = data['choices'][0]
             if choice.get('finish_reason') != 'stop':
                 raise LLMError('AI output was incomplete or refused. Existing draft was kept.')
             return parse_json_reply(choice['message']['content'])
