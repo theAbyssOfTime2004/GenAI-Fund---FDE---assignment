@@ -72,9 +72,9 @@ X Chat messages and needs the sender's Chat passcode. Connect X with
 | Local Mac (mlx-vlm) | `LLM_BASE_URL=http://127.0.0.1:8080/v1`, `LLM_API_KEY=local`, `LLM_MODEL=mlx-community/Qwen3.8-27B-4bit` |
 | Local Mac (oMLX) | `LLM_BASE_URL=http://127.0.0.1:8000/v1`, `LLM_API_KEY=<oMLX key>`, `LLM_MODEL=<model name>`, **`LLM_JSON_MODE=plain`** |
 
-`LLM_JSON_MODE=plain` sends the writing steps (draft, review) without forced JSON:
-oMLX's forced JSON turned drafts into `"..."`. Screening and search ideas always use a
-JSON schema, which keeps them short and fast. The app still checks every reply. Time any setup with
+`LLM_JSON_MODE=plain` sends only the message-writing step without forced JSON:
+oMLX's forced JSON turned drafts into `"..."`. Coded answers (screening, search ideas,
+evidence pick, review) always use forced JSON, which keeps them short and fast. The app still checks every reply. Time any setup with
 `.venv/bin/python -m scripts.llm_speed`.
 
 Without AI the app still works: people are saved as *Needs evidence* and you

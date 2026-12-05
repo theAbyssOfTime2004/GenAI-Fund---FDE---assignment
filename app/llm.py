@@ -454,7 +454,8 @@ class LLMClient:
         return self.complete(WRITE_PROMPT, payload, schema=('opening', WRITE_SCHEMA))
 
     def review(self, payload):
-        return self.complete(REVIEW_PROMPT, payload, schema=('review', REVIEW_SCHEMA))
+        # A verdict and issue codes: a coded answer, so it keeps the schema even in plain mode.
+        return self.complete(REVIEW_PROMPT, payload, schema=('review', REVIEW_SCHEMA), always_schema=True)
 
     def complete(self, system_prompt, payload, max_tokens=1200, schema=None, formats=None, always_schema=False):
         """schema: optional (name, JSON schema). If the provider rejects schemas (HTTP 400,
