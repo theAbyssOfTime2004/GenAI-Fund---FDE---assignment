@@ -52,7 +52,9 @@ APP_MODE=hosted APP_PUBLIC_URL=http://127.0.0.1:3000 .venv/bin/python run.py
 ```
 
 Open `http://127.0.0.1:3000` (use `127.0.0.1`, not `localhost`), sign in with
-the printed one-time password, then **Settings → Connect X**.
+the printed one-time password, then **Settings → Connect X**. Forgot a password?
+`.venv/bin/python -m scripts.reset_password yourname` prints a new one-time password
+(use the same `APP_MODE`/`APP_DATA_DIR` as the app).
 
 To put it on a server with HTTPS for a team: [DEPLOY.md](DEPLOY.md).
 For everyday use: [QUICKSTART.md](QUICKSTART.md).

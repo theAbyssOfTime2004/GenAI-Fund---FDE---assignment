@@ -103,6 +103,7 @@ app can send messages from a real X account.
 docker compose logs -f app          # see what the app is doing
 git pull && docker compose up -d --build   # update to the latest code
 docker compose exec app python -m scripts.create_user <name>   # add a user
+docker compose exec app python -m scripts.reset_password <name>   # new one-time password
 ```
 
 Back up the data volume (it holds the database, X tokens and the send ledger):
