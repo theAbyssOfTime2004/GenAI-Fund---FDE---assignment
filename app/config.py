@@ -20,6 +20,9 @@ class Settings:
     llm_model: str = ''
     llm_base_url: str = 'https://api.openai.com/v1'
     llm_timeout_seconds: float = 120.0
+    # 'schema' sends a JSON schema (best for hosted APIs); 'plain' sends no response_format,
+    # for local servers whose forced-JSON decoding degrades the text (seen with oMLX).
+    llm_json_mode: str = 'schema'
     # Hosted mode: app login required, X connected from the browser, messages sent
     # through the Direct Messages API (no Chat passcode or encryption SDK needed).
     hosted: bool = False
@@ -81,6 +84,13 @@ def _parse_timeout(raw: str | None, default: float, name: str) -> float:
     return value
 
 
+def _json_mode(raw):
+    value = (raw or 'schema').strip().lower()
+    if value not in ('schema', 'plain'):
+        raise ValueError('LLM_JSON_MODE must be "schema" or "plain".')
+    return value
+
+
 def load_settings(root: Path = ROOT) -> Settings:
     values = {}
     env = root / '.env'
@@ -113,4 +123,5 @@ def load_settings(root: Path = ROOT) -> Settings:
         llm_api_key=values.get('LLM_API_KEY', ''), llm_model=values.get('LLM_MODEL', ''),
         llm_base_url=values.get('LLM_BASE_URL', 'https://api.openai.com/v1').rstrip('/'),
         llm_timeout_seconds=_parse_timeout(values.get('LLM_TIMEOUT_SECONDS'), 120.0, 'LLM_TIMEOUT_SECONDS'),
+        llm_json_mode=_json_mode(values.get('LLM_JSON_MODE')),
     )

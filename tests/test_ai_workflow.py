@@ -172,3 +172,25 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('in the US.', validate_message(valid, SELECTION)['body'])
         with self.assertRaises(LLMError):
             validate_message({**MESSAGE, 'opening': 'Hi, I saw your robot hand post. Reach out to us.'}, SELECTION)
+
+
+class ClaimMatchingTests(unittest.TestCase):
+    SELECTION = {'source_id': '111', 'quote': 'We shipped our second picking arm to a customer. 40% faster than v1.'}
+
+    def draft(self, text, quote, source_id='111'):
+        from app.ai_workflow import validate_message
+        body = 'Hi @warebot, congrats on shipping your second picking arm to a customer. Curious how it is going.'
+        return validate_message({'opening': body, 'claims': [{'text': text, 'source_id': source_id, 'quote': quote}]},
+                                self.SELECTION)
+
+    def test_typography_and_source_id_differences_are_accepted(self):
+        result = self.draft('Shipping your second picking arm to a customer.',
+                            '“shipped our second picking arm to a customer”', source_id='post:111')
+        self.assertEqual(result['claims'][0]['source_id'], '111')
+
+    def test_invented_quotes_and_claims_are_still_rejected(self):
+        from app.llm import LLMError
+        with self.assertRaises(LLMError):
+            self.draft('shipping your second picking arm', 'shipped 500 robots to Amazon')
+        with self.assertRaises(LLMError):
+            self.draft('raised a Series A last month', 'shipped our second picking arm')

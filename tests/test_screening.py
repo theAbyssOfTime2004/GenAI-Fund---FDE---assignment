@@ -75,7 +75,10 @@ class LLMScreeningUnitTests(unittest.TestCase):
             self.assertEqual(body['model'], 'mlx-community/Qwen3.8-27B-4bit')
             self.assertEqual(body['max_tokens'], 160)
             self.assertNotIn('max_completion_tokens', body)  # local servers read max_tokens
-            self.assertEqual(body['response_format'], {'type': 'json_object'})
+            self.assertEqual(body['response_format']['type'], 'json_schema')
+            schema = body['response_format']['json_schema']['schema']
+            self.assertEqual(set(schema['required']), {'assessment', 'reason_code'})
+            self.assertIn('work_signals', schema['properties']['assessment']['enum'])
             user_payload = json.loads(body['messages'][1]['content'])
             self.assertEqual(user_payload['audience'], 'Embodied AI founders')
             return httpx.Response(200, json=screen_json('work_signals', 'concrete_project_work'))

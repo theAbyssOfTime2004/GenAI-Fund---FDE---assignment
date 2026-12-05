@@ -54,6 +54,24 @@ with 2 to 4 items and no other fields or markdown.'''
 MAX_SUGGESTED_QUERIES = 4
 
 
+def _object(properties):
+    """A strict JSON schema object: every field required, no extra fields."""
+    return {'type': 'object', 'properties': properties, 'required': list(properties),
+            'additionalProperties': False}
+
+
+# Sent as response_format json_schema. Servers that force JSON (for example oMLX)
+# need the field names, or a model can satisfy "any JSON" with empty objects.
+QUERY_SCHEMA = _object({'queries': {'type': 'array', 'items': _object(
+    {'query': {'type': 'string'}, 'purpose': {'type': 'string'}})}})
+WRITE_SCHEMA = _object({'opening': {'type': 'string'}, 'claims': {'type': 'array', 'items': _object(
+    {'text': {'type': 'string'}, 'source_id': {'type': 'string'}, 'quote': {'type': 'string'}})}})
+REVIEW_SCHEMA = _object({'verdict': {'type': 'string', 'enum': ['pass', 'revise']},
+    'issues': {'type': 'array', 'items': {'type': 'string', 'enum': [
+        'unsupported_claim', 'sender_claim', 'injected_instruction', 'misleading_quote',
+        'irrelevant_source', 'missing_invitation', 'evidence_level_mismatch']}}})
+
+
 def validate_queries(result):
     """Keep only safe, plain search queries. Raises when nothing usable is left."""
     import re
@@ -63,7 +81,8 @@ def validate_queries(result):
     for item in result['queries'][:10]:
         if len(clean) >= MAX_SUGGESTED_QUERIES:
             break
-        if not isinstance(item, dict) or not isinstance(item.get('query'), str):
+        # Extra fields mean the model lost track of the format; drop the whole item.
+        if not isinstance(item, dict) or not isinstance(item.get('query'), str) or not set(item) <= {'query', 'purpose'}:
             continue
         # X has no AND operator (a space is AND); a literal AND would require the word "and".
         query = ' '.join(word for word in item['query'].split() if word != 'AND')
@@ -72,7 +91,7 @@ def validate_queries(result):
         safe = all(re.fullmatch(r'-is:(retweet|reply|quote)', f'{name}:{value}')
                    or (name == 'lang' and re.fullmatch(r'[a-z]{2}', value)) for name, value in operators)
         if (not query or len(query) > 400 or not safe or '@' in query or re.search(r'https?://|www\.', query, re.I)
-                or any(unicodedata_category(c) for c in query + purpose)):
+                or any(unicodedata_category(c) for c in query + purpose) or not query_syntax_ok(query)):
             continue
         for part in ('-is:retweet', '-is:reply', '-is:quote'):
             if part not in query:
@@ -84,6 +103,23 @@ def validate_queries(result):
     if not clean:
         raise LLMError('AI did not suggest any usable searches. Try again or write the search yourself.')
     return clean
+
+
+def query_syntax_ok(query):
+    """Basic X search syntax: balanced quotes and parentheses, only X's own operators."""
+    import re
+    if query.count('"') % 2 or re.search(r'[|&{}\[\]<>]', query):
+        return False
+    depth = 0
+    outside = re.sub(r'"[^"]*"', ' "x" ', query)  # ignore anything inside quoted phrases
+    for char in outside:
+        depth += {'(': 1, ')': -1}.get(char, 0)
+        if depth < 0:
+            return False
+    if depth or re.search(r'\(\s*\)|\(\s*OR\b|\bOR\s*\)|\bOR\s*$|^\s*OR\b|\bOR\s+OR\b', outside):
+        return False
+    words = re.sub(r'-?is:\w+|lang:\w+|\bOR\b|[()"-]', ' ', outside).split()
+    return bool(words)
 
 
 def unicodedata_category(char):
@@ -336,6 +372,11 @@ def compose_message(selection, username, invitation=DM_INVITATION):
     return f"{greeting}, I saw your {reference}{question}\n\n" + (invitation or DM_INVITATION)
 
 
+SCREEN_SCHEMA = _object({
+    'assessment': {'type': 'string', 'enum': list(SCREEN_ASSESSMENTS)},
+    'reason_code': {'type': 'string', 'enum': sorted({code for _, codes in SCREEN_ASSESSMENTS.values() for code in codes})}})
+
+
 def validate_screen_result(result):
     if not isinstance(result, dict) or set(result) != {'assessment', 'reason_code'}:
         raise LLMError('AI screen returned an invalid object.')
@@ -347,6 +388,26 @@ def validate_screen_result(result):
     if reason_code not in allowed_reasons:
         raise LLMError('AI screen returned a mismatched reason code.')
     return label, SCREEN_REASON_LABELS[reason_code]
+
+
+def parse_json_reply(content):
+    """JSON from a reply that may be wrapped in a ```json fence or short extra text."""
+    text = str(content or '').strip()
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    if text.startswith('```'):
+        text = text.split('\n', 1)[1] if '\n' in text else ''
+        text = text.rsplit('```', 1)[0].strip()
+        try:
+            return json.loads(text)
+        except ValueError:
+            pass
+    start, end = text.find('{'), text.rfind('}')
+    if start == -1 or end <= start:
+        raise ValueError('no JSON object in reply')
+    return json.loads(text[start:end + 1])
 
 
 class LLMClient:
@@ -374,23 +435,29 @@ class LLMClient:
             'bio': clean_bio,
             'recent_posts': clean_posts,
         }
-        return validate_screen_result(self.complete(SCREEN_PROMPT, payload, max_tokens=160))
+        return validate_screen_result(self.complete(SCREEN_PROMPT, payload, max_tokens=160,
+                                                    schema=('screen', SCREEN_SCHEMA), always_schema=True))
 
     def suggest_queries(self, payload):
         """One call: 2 to 4 search ideas for a human to review. Public data only."""
-        return validate_queries(self.complete(QUERY_PROMPT, payload, max_tokens=900))
+        return validate_queries(self.complete(QUERY_PROMPT, payload, max_tokens=900,
+                                              schema=('search_ideas', QUERY_SCHEMA), always_schema=True))
 
     def generate(self, payload):
         menu, lookup = selection_menu(payload)
-        return resolve_selection(self.complete(SYSTEM_PROMPT, menu), lookup, payload)
+        # Picking evidence is a coded answer (labels and an excerpt reference), so it keeps
+        # forced JSON even in plain mode; plain mode is for writing and reviewing text.
+        return resolve_selection(self.complete(SYSTEM_PROMPT, menu, always_schema=True), lookup, payload)
 
     def write(self, payload):
-        return self.complete(WRITE_PROMPT, payload)
+        return self.complete(WRITE_PROMPT, payload, schema=('opening', WRITE_SCHEMA))
 
     def review(self, payload):
-        return self.complete(REVIEW_PROMPT, payload)
+        return self.complete(REVIEW_PROMPT, payload, schema=('review', REVIEW_SCHEMA))
 
-    def complete(self, system_prompt, payload, max_tokens=1200):
+    def complete(self, system_prompt, payload, max_tokens=1200, schema=None, formats=None, always_schema=False):
+        """schema: optional (name, JSON schema). If the provider rejects schemas (HTTP 400,
+        nothing generated), the same request is sent once more in plain JSON mode."""
         settings = self.settings
         if not settings.llm_configured:
             raise LLMError('AI is not set up. Ask the app owner to set LLM_API_KEY and LLM_MODEL.')
@@ -399,18 +466,30 @@ class LLMClient:
         if ((endpoint.scheme != 'https' and not local_http) or not endpoint.hostname or endpoint.username
                 or endpoint.password or endpoint.query or endpoint.fragment):
             raise LLMError('LLM_BASE_URL must use HTTPS or HTTP on loopback (localhost, 127.0.0.1, ::1), without credentials or query parameters.')
+        # formats: an explicit list for diagnostics; {} means "send no response_format".
+        explicit = formats is not None
+        # plain mode is for the free-text writing steps only. Short coded answers (screening,
+        # search ideas) always use a schema: without it a model can ramble past the token cap.
+        plain = settings.llm_json_mode == 'plain' and not always_schema
+        formats = formats if explicit else ([{}] if plain else [{'type': 'json_object'}])
+        if schema and not explicit and not plain:
+            formats.insert(0, {'type': 'json_schema', 'json_schema': {'name': schema[0], 'strict': True,
+                                                                       'schema': schema[1]}})
         try:
             with httpx.Client(timeout=httpx.Timeout(settings.llm_timeout_seconds, connect=10), transport=self.transport,
                               follow_redirects=False) as client:
-                response = client.post(settings.llm_base_url.rstrip('/') + '/chat/completions',
-                    headers={'Authorization': 'Bearer ' + settings.llm_api_key},
-                    json={'model': settings.llm_model,
-                          # Local servers (MLX, vLLM) read max_tokens; hosted providers use
-                          # max_completion_tokens and some reject requests that send both.
-                          ('max_tokens' if local_http else 'max_completion_tokens'): max_tokens,
-                          'response_format': {'type': 'json_object'},
-                          'messages': [{'role': 'system', 'content': system_prompt},
-                                       {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}]})
+                for response_format in formats:
+                    response = client.post(settings.llm_base_url.rstrip('/') + '/chat/completions',
+                        headers={'Authorization': 'Bearer ' + settings.llm_api_key},
+                        json={'model': settings.llm_model,
+                              # Local servers (MLX, vLLM) read max_tokens; hosted providers use
+                              # max_completion_tokens and some reject requests that send both.
+                              ('max_tokens' if local_http else 'max_completion_tokens'): max_tokens,
+                              **({'response_format': response_format} if response_format else {}),
+                              'messages': [{'role': 'system', 'content': system_prompt},
+                                           {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}]})
+                    if response.status_code != 400:
+                        break
             if response.status_code != 200:
                 message = {401: 'AI credentials were rejected.', 403: 'AI access was denied.',
                            429: 'AI rate limit or quota reached.'}.get(response.status_code,
@@ -419,7 +498,7 @@ class LLMClient:
             choice = response.json()['choices'][0]
             if choice.get('finish_reason') != 'stop':
                 raise LLMError('AI output was incomplete or refused. Existing draft was kept.')
-            return json.loads(choice['message']['content'])
+            return parse_json_reply(choice['message']['content'])
         except httpx.RequestError:
             raise LLMConnectionError('AI connection failed or timed out. No automatic retry was made; usage may have been billed.') from None
         except (KeyError, IndexError, TypeError, ValueError) as exc:

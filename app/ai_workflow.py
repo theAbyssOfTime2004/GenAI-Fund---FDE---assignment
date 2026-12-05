@@ -1,4 +1,5 @@
 """Bounded LangGraph workflow. AI review is advisory; approval remains in SQLite."""
+import json
 import re
 import unicodedata
 from typing import TypedDict
@@ -37,15 +38,29 @@ def validate_message(result, selection, invitation=DM_INVITATION):
         raise LLMError('Sender wording is reserved for the fixed invitation.')
     if selection['source_id'].startswith('profile:') and re.search(r'\bpost\b', body, re.I):
         raise LLMError('The selected source is a profile bio, not a post.')
+    checked = []
     for claim in claims:
         if not isinstance(claim, dict) or set(claim) != {'text', 'source_id', 'quote'}:
             raise LLMError('Invalid claim shape.')
-        if (claim['source_id'] != selection['source_id'] or not isinstance(claim['text'], str)
-                or not claim['text'].strip() or claim['text'] not in body
-                or not isinstance(claim['quote'], str) or not claim['quote'].strip()
-                or claim['quote'] not in selection['quote']):
-            raise LLMError('Claim text or evidence could not be verified.')
-    return {'body': body.strip() + '\n\n' + (invitation or DM_INVITATION), 'claims': claims}
+        if not isinstance(claim['text'], str) or not isinstance(claim['quote'], str):
+            raise LLMError('Invalid claim shape.')
+        text, quote = comparable(claim['text']), comparable(claim['quote'])
+        if len(text) < 3 or text not in comparable(body):
+            raise LLMError('A claim is not part of the written message.')
+        if len(quote) < 3 or quote not in comparable(selection['quote']):
+            raise LLMError('A claim quote does not match the selected post or bio.')
+        # Only one source was selected, so every claim belongs to it whatever ID the model wrote.
+        checked.append({**claim, 'source_id': selection['source_id']})
+    return {'body': body.strip() + '\n\n' + (invitation or DM_INVITATION), 'claims': checked}
+
+
+def comparable(text):
+    """Compare words, not typography: case, curly quotes, dashes, spacing and edge punctuation."""
+    text = unicodedata.normalize('NFKC', str(text)).casefold()
+    text = text.translate(str.maketrans({'\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"',
+                                         '\u2013': '-', '\u2014': '-', '\u2026': '...'}))
+    text = ' '.join(text.split())
+    return text.strip(' .,;:!?"\'()-…')
 
 
 def validate_review(result):
@@ -109,7 +124,8 @@ def run_workflow(client, payload, username, record=None):
         try:
             candidate = validate_message(raw, selection, invitation)
         except LLMError as exc:
-            emit(step, outcome='invalid_output', detail=str(exc))
+            emit(step, outcome='invalid_output', detail=str(exc),
+                 raw=json.dumps(raw, ensure_ascii=False)[:800] if isinstance(raw, (dict, list)) else str(raw)[:800])
             return {'candidate': None, 'issues': ['invalid_output: ' + str(exc)], 'mode': 'invalid'}
         emit(step, outcome='valid_structure', candidate=candidate)
         return {'candidate': candidate, 'mode': 'review'}

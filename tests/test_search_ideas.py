@@ -112,6 +112,19 @@ class QueryValidationTests(unittest.TestCase):
         self.assertTrue(clean[0]['query'].startswith('(robotics OR humanoid) lang:vi'))
         self.assertIn('-is:retweet', clean[0]['query'])
 
+    def test_broken_syntax_and_messy_items_are_dropped(self):
+        from app.llm import query_syntax_ok
+        good = '(robotics OR "embodied AI") ("we built" OR "just shipped") -is:retweet lang:en'
+        self.assertTrue(query_syntax_ok(good))
+        for bad in ('(robotika OR robot || "kecerdasan buatan") (', '(robotics OR humanoid', 'robotics)',
+                    '"embodied AI', '(robotics OR )', '() robots', 'robots OR', 'robots && drones',
+                    '-is:retweet lang:en'):
+            self.assertFalse(query_syntax_ok(bad), bad)
+        clean = validate_queries({'queries': [
+            {'query': good, 'purpose': 'Founders'},
+            {'query': '(robotika OR robot) (', 'we build robots': 'kita bangun robot'}]})
+        self.assertEqual([item['purpose'] for item in clean], ['Founders'])
+
     def test_literal_and_is_removed(self):
         clean = validate_queries({'queries': [{'query': '(robotics OR humanoid) AND ("we built")', 'purpose': 'x'}]})
         self.assertNotIn(' AND ', clean[0]['query'])
@@ -126,3 +139,98 @@ class QueryValidationTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SchemaRequestTests(unittest.TestCase):
+    """Servers that force JSON need field names; providers without schema support still work."""
+
+    def client(self, handler):
+        import httpx
+        from app.llm import LLMClient
+        settings = Settings(ROOT, Path(tempfile.gettempdir()), 'sqlite://', '', '', '', llm_api_key='k',
+                            llm_model='m', llm_base_url='http://127.0.0.1:8000/v1')
+        return LLMClient(settings, httpx.MockTransport(handler))
+
+    def test_search_ideas_send_a_schema_with_query_and_purpose(self):
+        import httpx, json
+        seen = []
+
+        def handler(request):
+            body = json.loads(request.content)
+            seen.append(body['response_format'])
+            content = {'queries': [{'query': '(robotics OR humanoid) "we built"', 'purpose': 'Founders'}]}
+            return httpx.Response(200, json={'choices': [{'finish_reason': 'stop',
+                                                          'message': {'content': json.dumps(content)}}]})
+        ideas = self.client(handler).suggest_queries({'audience': 'Robotics founders'})
+        self.assertEqual(seen[0]['type'], 'json_schema')
+        item = seen[0]['json_schema']['schema']['properties']['queries']['items']
+        self.assertEqual(set(item['required']), {'query', 'purpose'})
+        self.assertEqual(ideas[0]['purpose'], 'Founders')
+
+    def test_provider_without_schema_support_falls_back_to_plain_json_once(self):
+        import httpx, json
+        seen = []
+
+        def handler(request):
+            body = json.loads(request.content)
+            seen.append(body['response_format']['type'])
+            if body['response_format']['type'] == 'json_schema':
+                return httpx.Response(400, json={'error': 'response_format json_schema not supported'})
+            content = {'assessment': 'needs_evidence', 'reason_code': 'insufficient_context'}
+            return httpx.Response(200, json={'choices': [{'finish_reason': 'stop',
+                                                          'message': {'content': json.dumps(content)}}]})
+        label, _ = self.client(handler).screen('Robotics founder', [])
+        self.assertEqual(seen, ['json_schema', 'json_object'])
+        self.assertEqual(label, 'Needs evidence')
+
+    def test_other_errors_are_not_retried(self):
+        import httpx
+        seen = []
+
+        def handler(request):
+            seen.append(1)
+            return httpx.Response(500, json={'error': 'busy'})
+        with self.assertRaises(LLMError):
+            self.client(handler).screen('Robotics founder', [])
+        self.assertEqual(len(seen), 1)
+
+
+class PlainJsonModeTests(unittest.TestCase):
+    """LLM_JSON_MODE=plain: no response_format is sent; the JSON is read from the reply text."""
+
+    def test_plain_mode_only_affects_writing_steps_and_reads_fenced_json(self):
+        import httpx, json
+        from app.llm import LLMClient
+        seen = []
+
+        def handler(request):
+            body = json.loads(request.content)
+            seen.append(body)
+            reply = '```json\n{"assessment": "work_signals", "reason_code": "concrete_project_work"}\n```'
+            return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': reply}}]})
+        settings = Settings(ROOT, Path(tempfile.gettempdir()), 'sqlite://', '', '', '', llm_api_key='k',
+                            llm_model='m', llm_base_url='http://127.0.0.1:8000/v1', llm_json_mode='plain')
+        client = LLMClient(settings, httpx.MockTransport(handler))
+        label, _ = client.screen('Robotics founder', [])
+        self.assertEqual(seen[0]['response_format']['type'], 'json_schema')  # coded answers keep the schema
+        self.assertEqual(label, 'Work signals')
+        client.complete('Write an opening.', {'x': 1}, schema=('opening', {}))
+        self.assertNotIn('response_format', seen[-1])  # writing steps are sent plain
+        self.assertEqual(client.complete('x', {}), {'assessment': 'work_signals', 'reason_code': 'concrete_project_work'})
+
+    def test_reply_parser(self):
+        from app.llm import parse_json_reply
+        self.assertEqual(parse_json_reply('{"a": 1}'), {'a': 1})
+        self.assertEqual(parse_json_reply('Here it is:\n{"a": 1}\nThanks'), {'a': 1})
+        with self.assertRaises(ValueError):
+            parse_json_reply('no json here')
+
+    def test_setting_is_validated(self):
+        import os
+        from unittest import mock
+        from app.config import load_settings
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {'LLM_JSON_MODE': 'plain'}):
+            self.assertEqual(load_settings(Path(root)).llm_json_mode, 'plain')
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {'LLM_JSON_MODE': 'weird'}):
+            with self.assertRaises(ValueError):
+                load_settings(Path(root))
