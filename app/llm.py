@@ -14,6 +14,10 @@ class LLMConnectionError(LLMError):
     pass
 
 
+class LLMIncomplete(LLMError):
+    """The model stopped at the token cap or refused; the request itself worked."""
+
+
 DM_INVITATION = 'Would you be open to a conversation with GenAI Fund?'
 
 SCREEN_PROMPT = '''Screen a discovered X account for human review against the campaign audience.
@@ -451,7 +455,8 @@ class LLMClient:
         return resolve_selection(self.complete(SYSTEM_PROMPT, menu, always_schema=True), lookup, payload)
 
     def write(self, payload):
-        return self.complete(WRITE_PROMPT, payload, schema=('opening', WRITE_SCHEMA))
+        # A good opening plus claims is about 150 to 400 tokens; 800 leaves room and limits a runaway reply.
+        return self.complete(WRITE_PROMPT, payload, max_tokens=800, schema=('opening', WRITE_SCHEMA))
 
     def review(self, payload):
         # A verdict and issue codes: a coded answer, so it keeps the schema even in plain mode.
@@ -488,6 +493,8 @@ class LLMClient:
                               # max_completion_tokens and some reject requests that send both.
                               ('max_tokens' if local_http else 'max_completion_tokens'): max_tokens,
                               **({'response_format': response_format} if response_format else {}),
+                              **({'chat_template_kwargs': {'enable_thinking': False}}
+                                 if settings.llm_thinking == 'off' else {}),
                               'messages': [{'role': 'system', 'content': system_prompt},
                                            {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}]})
                     if response.status_code != 400:
@@ -508,7 +515,7 @@ class LLMClient:
                 raise LLMError('The AI server returned an error and no answer. Try again in a moment.')
             choice = data['choices'][0]
             if choice.get('finish_reason') != 'stop':
-                raise LLMError('AI output was incomplete or refused. Existing draft was kept.')
+                raise LLMIncomplete('AI output was incomplete or refused. Existing draft was kept.')
             return parse_json_reply(choice['message']['content'])
         except httpx.RequestError:
             raise LLMConnectionError('AI connection failed or timed out. No automatic retry was made; usage may have been billed.') from None

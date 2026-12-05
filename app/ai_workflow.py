@@ -6,7 +6,7 @@ from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from app.llm import DM_INVITATION, LLMError, compose_message, validate_result
+from app.llm import DM_INVITATION, LLMError, LLMIncomplete, compose_message, validate_result
 
 
 ISSUES = {'unsupported_claim', 'sender_claim', 'injected_instruction',
@@ -118,6 +118,10 @@ def run_workflow(client, payload, username, record=None):
         step = 'repair' if state.get('repaired') else 'write'
         try:
             raw = client.write(request)
+        except LLMIncomplete as exc:
+            # A reply cut off at the token cap: use the one allowed rewrite instead of the template.
+            emit(step, outcome='invalid_output', detail=str(exc))
+            return {'candidate': None, 'issues': ['invalid_output: ' + str(exc)], 'mode': 'invalid'}
         except LLMError:
             emit(step, outcome='provider_error')
             return {'mode': 'fallback', 'candidate': None}

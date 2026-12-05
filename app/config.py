@@ -23,6 +23,9 @@ class Settings:
     # 'schema' sends a JSON schema (best for hosted APIs); 'plain' sends no response_format,
     # for local servers whose forced-JSON decoding degrades the text (seen with oMLX).
     llm_json_mode: str = 'schema'
+    # 'off' asks local Qwen-style servers to skip hidden thinking (chat_template_kwargs);
+    # 'default' sends nothing extra, which hosted APIs expect.
+    llm_thinking: str = 'default'
     # Hosted mode: app login required, X connected from the browser, messages sent
     # through the Direct Messages API (no Chat passcode or encryption SDK needed).
     hosted: bool = False
@@ -91,6 +94,13 @@ def _json_mode(raw):
     return value
 
 
+def _thinking(raw):
+    value = (raw or 'default').strip().lower()
+    if value not in ('default', 'off'):
+        raise ValueError('LLM_THINKING must be "default" or "off".')
+    return value
+
+
 def load_settings(root: Path = ROOT) -> Settings:
     values = {}
     env = root / '.env'
@@ -124,4 +134,5 @@ def load_settings(root: Path = ROOT) -> Settings:
         llm_base_url=values.get('LLM_BASE_URL', 'https://api.openai.com/v1').rstrip('/'),
         llm_timeout_seconds=_parse_timeout(values.get('LLM_TIMEOUT_SECONDS'), 120.0, 'LLM_TIMEOUT_SECONDS'),
         llm_json_mode=_json_mode(values.get('LLM_JSON_MODE')),
+        llm_thinking=_thinking(values.get('LLM_THINKING')),
     )

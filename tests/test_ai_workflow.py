@@ -194,3 +194,18 @@ class ClaimMatchingTests(unittest.TestCase):
             self.draft('shipping your second picking arm', 'shipped 500 robots to Amazon')
         with self.assertRaises(LLMError):
             self.draft('raised a Series A last month', 'shipped our second picking arm')
+
+
+class CutOffDraftTests(unittest.TestCase):
+    def test_a_draft_cut_off_at_the_token_cap_gets_one_rewrite(self):
+        from app.llm import LLMIncomplete
+        client = ScriptedClient(writes=[LLMIncomplete('AI output was incomplete or refused.'), MESSAGE])
+        result = run_workflow(client, PAYLOAD, 'builder')
+        self.assertEqual(result['mode'], 'ai_written')
+        self.assertEqual([name for name, _ in client.calls], ['select', 'write', 'write', 'review'])
+
+    def test_other_provider_errors_still_use_the_template(self):
+        client = ScriptedClient(writes=[LLMError('AI provider could not complete the request.')])
+        result = run_workflow(client, PAYLOAD, 'builder')
+        self.assertEqual(result['mode'], 'template_fallback')
+        self.assertEqual([name for name, _ in client.calls], ['select', 'write'])

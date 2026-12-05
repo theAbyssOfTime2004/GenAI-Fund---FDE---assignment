@@ -247,3 +247,23 @@ class ServerErrorBodyTests(unittest.TestCase):
         with self.assertRaises(LLMError) as caught:
             client.screen('Robotics founder', [])
         self.assertIn('ran out of memory', str(caught.exception))
+
+
+class ThinkingSettingTests(unittest.TestCase):
+    def body_for(self, thinking):
+        import httpx, json
+        from app.llm import LLMClient
+        seen = []
+
+        def handler(request):
+            seen.append(json.loads(request.content))
+            content = json.dumps({'assessment': 'needs_evidence', 'reason_code': 'insufficient_context'})
+            return httpx.Response(200, json={'choices': [{'finish_reason': 'stop', 'message': {'content': content}}]})
+        settings = Settings(ROOT, Path(tempfile.gettempdir()), 'sqlite://', '', '', '', llm_api_key='k',
+                            llm_model='m', llm_base_url='http://127.0.0.1:8000/v1', llm_thinking=thinking)
+        LLMClient(settings, httpx.MockTransport(handler)).screen('Robotics founder', [])
+        return seen[0]
+
+    def test_thinking_off_is_sent_only_when_asked(self):
+        self.assertEqual(self.body_for('off')['chat_template_kwargs'], {'enable_thinking': False})
+        self.assertNotIn('chat_template_kwargs', self.body_for('default'))
