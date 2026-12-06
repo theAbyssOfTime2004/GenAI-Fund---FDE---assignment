@@ -69,13 +69,13 @@ key recovery) was fixed with regression tests.
 ## Automated checks
 
 ```bash
-.venv/bin/python -m unittest discover -s tests   # 214 tests on MaiDang/hosted-revamp
+.venv/bin/python -m unittest discover -s tests   # 219 tests on MaiDang/hosted-revamp
 .venv/bin/python -m unittest test_send_ledger    # 2 tests
 ```
 
 Tests replace X and the AI with fakes. They cover approval and send gates,
 duplicate and unknown-result blocking, opt out and undo, login and lockout, OAuth
-state checks, AI output validation (sources, search ideas), paging and merging
+state checks, one X account and private campaigns per app user, AI output validation (sources, search ideas), paging and merging
 searches, reply tracking and history sources. Fake services prove the rules, not
 live delivery.
 

@@ -19,6 +19,7 @@
   {% else %}
     <p class="notice warn">The X app keys are not set on this server. The app owner must set <code>X_CLIENT_ID</code> and <code>X_CLIENT_SECRET</code>, and register this callback in the X developer portal: <code>{{ redirect_uri }}</code></p>
   {% endif %}
+  {% if direct_mode %}<p class="help">This connection is yours{% if current_user %} ({{ current_user.username }}){% endif %}. Each person who signs in to this app connects their own X account; searches, sends and replies use the account of whoever clicks. Each person also has their own campaigns; nobody else can see them.</p>{% endif %}
   {% if not direct_mode %}<p class="help">Token on this computer: {{ 'Saved — not verified in this web session' if token_saved else 'Not found' }}. Callback: <code>{{ redirect_uri }}</code></p>{% endif %}
 </section>
 

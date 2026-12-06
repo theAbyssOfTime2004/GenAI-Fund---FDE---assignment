@@ -21,9 +21,19 @@ class XApiError(Exception):
 
 
 class XClient:
-    def __init__(self, settings: Settings, transport=None):
+    def __init__(self, settings: Settings, transport=None, token_path=None, account_path=None):
         self.settings = settings
         self.transport = transport
+        # Local mode: one token for this computer. Hosted mode: see for_owner().
+        self.token_path = token_path or (settings.token_path if settings else None)
+        self.account_path = account_path or (settings.account_path if settings else None)
+
+    def for_owner(self, owner):
+        """The X connection of one app user, or None for an unknown owner."""
+        folder = self.settings.x_account_dir(owner)
+        if folder is None:
+            return None
+        return XClient(self.settings, self.transport, folder / 'tokens.json', folder / 'account.json')
 
     def _decode(self, response):
         if response.status_code >= 400:
@@ -60,7 +70,7 @@ class XClient:
     def _token(self, client, required_scopes=None):
         with TOKEN_LOCK:
             try:
-                tokens = json.loads(self.settings.token_path.read_text(encoding='utf-8'))
+                tokens = json.loads(self.token_path.read_text(encoding='utf-8'))
             except (OSError, ValueError):
                 raise XApiError('X is not connected. Open Settings and click Connect X.') from None
             scopes = set(tokens.get('scope', '').split())
@@ -80,9 +90,9 @@ class XClient:
             refreshed.setdefault('refresh_token', tokens['refresh_token'])
             refreshed.setdefault('scope', tokens.get('scope', ''))
             refreshed['expires_at'] = time.time() + refreshed.get('expires_in', 7200)
-            temporary = self.settings.token_path.with_suffix('.web.tmp')
+            temporary = self.token_path.with_suffix('.web.tmp')
             temporary.write_text(json.dumps(refreshed), encoding='utf-8')
-            temporary.replace(self.settings.token_path)
+            temporary.replace(self.token_path)
             return refreshed['access_token']
 
     def get(self, path, params, required_scopes=None):
@@ -107,14 +117,14 @@ class XClient:
         tokens = dict(tokens)
         tokens['expires_at'] = time.time() + tokens.get('expires_in', 7200)
         with TOKEN_LOCK:
-            self.settings.data_dir.mkdir(parents=True, exist_ok=True)
-            temporary = self.settings.token_path.with_suffix('.connect.tmp')
+            self.token_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.token_path.with_suffix('.connect.tmp')
             temporary.write_text(json.dumps(tokens), encoding='utf-8')
             try:
                 os.chmod(temporary, 0o600)
             except OSError:
                 pass
-            temporary.replace(self.settings.token_path)
+            temporary.replace(self.token_path)
 
     def exchange_code(self, code, verifier):
         """Finish the browser OAuth flow (PKCE) and save the tokens. One token request."""
@@ -162,7 +172,7 @@ class XClient:
 
     def disconnect(self):
         with TOKEN_LOCK:
-            for path in (self.settings.token_path, self.settings.account_path):
+            for path in (self.token_path, self.account_path):
                 try:
                     path.unlink()
                 except FileNotFoundError:

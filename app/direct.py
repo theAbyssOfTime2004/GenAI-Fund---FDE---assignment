@@ -114,25 +114,35 @@ class _NoKeys:
 class ConnectedSessions:
     """Same interface as app.chat.ChatSessions, but 'unlocked' means 'X is connected'.
 
-    The connected account is read from a local file written after OAuth, so
-    showing a page makes no X request. Sends re-check identity with X anyway.
+    Each app user ('owner') connects their own X account; the tokens and the
+    account summary live in that user's folder (Settings.x_account_dir). Showing
+    a page reads only those files and makes no X request. Sends re-check
+    identity with X anyway.
     """
     def __init__(self, settings, x_client):
         self.settings = settings
         self.x = x_client
         self.mutex = threading.RLock()
 
-    def account(self):
+    def client(self, owner):
+        """This owner's X client, or None when the owner is not a signed-in user."""
+        maker = getattr(self.x, 'for_owner', None)
+        return maker(owner) if maker else self.x
+
+    def account(self, owner=None):
+        client = self.client(owner)
+        if client is None:
+            return None
         try:
-            data = json.loads(self.settings.account_path.read_text(encoding='utf-8'))
+            data = json.loads(client.account_path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             return None
-        if not isinstance(data, dict) or not numeric_id(data.get('id')) or not self.settings.token_path.is_file():
+        if not isinstance(data, dict) or not numeric_id(data.get('id')) or not client.token_path.is_file():
             return None
         return data
 
     def status(self, owner=None):
-        account = self.account()
+        account = self.account(owner)
         return {'unlocked': account is not None, 'sender_id': account['id'] if account else None,
                 'username': account.get('username', '') if account else '',
                 'name': account.get('name', '') if account else '', 'seconds_left': 0, 'connected': account is not None}
@@ -140,16 +150,19 @@ class ConnectedSessions:
     @contextmanager
     def lease(self, owner=None):
         with self.mutex:
-            account = self.account()
+            account = self.account(owner)
             if account is None:
                 raise ChatError('X is not connected. Open Settings and click Connect X.')
-            yield DirectBackend(self.settings, self.x, account['id'], account.get('username', ''))
+            yield DirectBackend(self.settings, self.client(owner), account['id'], account.get('username', ''))
 
-    def remember(self, account):
-        self.settings.data_dir.mkdir(parents=True, exist_ok=True)
-        temporary = self.settings.account_path.with_suffix('.tmp')
+    def remember(self, owner, account):
+        client = self.client(owner)
+        if client is None:
+            raise ChatError('Sign in to the app before connecting X.')
+        client.account_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = client.account_path.with_suffix('.tmp')
         temporary.write_text(json.dumps(account), encoding='utf-8')
-        temporary.replace(self.settings.account_path)
+        temporary.replace(client.account_path)
 
     def unlock(self, owner, pin):
         raise ChatError('The hosted app does not use a Chat passcode. Connect X in Settings instead.')

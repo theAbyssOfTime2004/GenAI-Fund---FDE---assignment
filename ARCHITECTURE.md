@@ -8,11 +8,19 @@ slow work (X, AI) runs in a worker thread, and every external call has a fixed l
 | | Hosted (`APP_MODE=hosted`) | Local (default, original submission) |
 | --- | --- | --- |
 | Who can open it | Users with an app login | Anyone on the computer (loopback only) |
-| Connect X | **Connect X** button (OAuth 2.0 + PKCE) | `x_probe.py connect` command |
+| Connect X | **Connect X** button (OAuth 2.0 + PKCE), one X account per app user | `x_probe.py connect` command, one X account |
 | Sending | X Direct Messages API, plain DM | Encrypted X Chat; needs the sender's passcode |
 | Backend class | `app/direct.py` `DirectBackend` | `app/chat.py` `XChatBackend` |
 
 Both modes share the same campaign, approval and duplicate guards.
+
+**Several users in hosted mode:** each app user has their own campaigns
+(`campaigns.user_id`) and their own X connection (`data/x_accounts/user-<id>/`).
+One check in the login dependency answers 404 for any `/campaigns/<id>` path the
+user does not own; the home page, Inbox and alerts list only the user's own
+campaigns and the people in them. Opt-outs and the one-message rule apply to each
+X account. Campaigns from before this change belong to the first user, and an old
+shared X connection (`data/tokens.json`) is not given to anyone: connect again in Settings.
 
 ## Main parts
 

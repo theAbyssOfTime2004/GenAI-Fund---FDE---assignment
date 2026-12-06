@@ -21,7 +21,7 @@
     {% endfor %}
     </ol>{% endset %}
   {% if next_step %}
-  <section class="panel" aria-labelledby="start-title"><h2 id="start-title">Getting started</h2><p class="help" style="margin-top:-4px">First-time setup for the whole app. Each campaign shows its own progress below.</p>{{ checklist }}</section>
+  <section class="panel" aria-labelledby="start-title"><h2 id="start-title">Getting started</h2><p class="help" style="margin-top:-4px">First-time setup{{ ' for your account' if hosted else '' }}. Each campaign shows its own progress below.</p>{{ checklist }}</section>
   {% endif %}
   {% include "attention.html" %}
 </div>

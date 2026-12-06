@@ -33,6 +33,9 @@ class Campaign(Base):
     # Topic search: X's next page token, valid only for the query it was issued for.
     discovery_cursor: Mapped[str | None] = mapped_column(Text, nullable=True)
     discovery_cursor_query: Mapped[str] = mapped_column(Text, default='')
+    # Hosted mode: the app user who owns this campaign; only they can see or use it.
+    # Local mode (no logins) leaves it empty.
+    user_id: Mapped[int | None] = mapped_column(ForeignKey('users.id'), nullable=True, index=True)
 
 
 class User(Base):

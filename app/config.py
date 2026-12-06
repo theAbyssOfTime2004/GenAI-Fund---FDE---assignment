@@ -1,6 +1,7 @@
 """Local configuration; loading configuration never makes network requests."""
 from dataclasses import dataclass, field
 import os
+import re
 from pathlib import Path
 import secrets
 from urllib.parse import urlsplit
@@ -59,6 +60,12 @@ class Settings:
     @property
     def token_path(self) -> Path:
         return self.data_dir / 'tokens.json'
+
+    def x_account_dir(self, owner) -> Path | None:
+        """Hosted mode: each app user ('user-<id>') keeps their own X connection here."""
+        if not isinstance(owner, str) or not re.fullmatch(r'user-[0-9]{1,12}', owner):
+            return None
+        return self.data_dir / 'x_accounts' / owner
 
     @property
     def oauth_configured(self) -> bool:

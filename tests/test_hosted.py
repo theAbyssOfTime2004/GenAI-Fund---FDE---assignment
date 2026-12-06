@@ -19,22 +19,65 @@ RECIPIENT = '123'
 
 
 class FakeHostedX:
-    """Stands in for app.x_client.XClient in hosted mode."""
-    def __init__(self, settings):
+    """Stands in for app.x_client.XClient in hosted mode.
+
+    for_owner() gives each app user a clone with its own token files; clones share
+    the call logs. `identities` says which X account each owner signs in as.
+    """
+    def __init__(self, settings, owner=None, parent=None):
         self.settings = settings
-        self.sent = []
-        self.exchanged = []
+        self.owner = owner
+        self.parent = parent or self
+        if parent is None:
+            self.sent, self.exchanged, self.discovered = [], [], []
+            self.identities = {}
+        folder = settings.x_account_dir(owner) if owner else None
+        self.token_path = folder / 'tokens.json' if folder else settings.token_path
+        self.account_path = folder / 'account.json' if folder else settings.account_path
+
+    def for_owner(self, owner):
+        return FakeHostedX(self.settings, owner, self.parent) if self.settings.x_account_dir(owner) else None
+
+    @property
+    def sent(self):
+        return self.parent._sent
+
+    @sent.setter
+    def sent(self, value):
+        self._sent = value
+
+    @property
+    def exchanged(self):
+        return self.parent._exchanged
+
+    @exchanged.setter
+    def exchanged(self, value):
+        self._exchanged = value
+
+    @property
+    def discovered(self):
+        return self.parent._discovered
+
+    @discovered.setter
+    def discovered(self, value):
+        self._discovered = value
+
+    @property
+    def sender(self):
+        return self.parent.identities.get(self.owner, SENDER)
 
     # browser OAuth
     def exchange_code(self, code, verifier):
         self.exchanged.append((code, verifier))
-        self.settings.token_path.write_text(json.dumps({'access_token': 't', 'scope': 'x'}), encoding='utf-8')
+        self.token_path.parent.mkdir(parents=True, exist_ok=True)
+        self.token_path.write_text(json.dumps({'access_token': 't', 'scope': 'x'}), encoding='utf-8')
 
     def whoami(self):
-        return {'id': SENDER, 'username': 'genaifund_test', 'name': 'GenAI Fund Test', 'image': ''}
+        name = 'genaifund_test' if self.sender == SENDER else f'genaifund_{self.sender}'
+        return {'id': self.sender, 'username': name, 'name': 'GenAI Fund Test', 'image': ''}
 
     def disconnect(self):
-        for path in (self.settings.token_path, self.settings.account_path):
+        for path in (self.token_path, self.account_path):
             if path.exists():
                 path.unlink()
 
@@ -43,18 +86,20 @@ class FakeHostedX:
 
     # reads
     def discover(self, source_type, source_value):
+        self.discovered.append(self.owner)
         return ([{'id': RECIPIENT, 'username': 'robot_builder', 'name': 'Robo Builder',
                   'description': 'Robotics founder building warehouse robots.'}],
                 [{'id': '456', 'author_id': RECIPIENT, 'text': 'We built a new robot hand.',
                   'created_at': '2026-11-12T00:00:00Z'}])
 
     def get(self, path, params, required_scopes=None):
+        sender = self.sender
         if path == f'chat/conversations/{RECIPIENT}':
-            return {'data': {'id': f'{RECIPIENT}-{SENDER}' if int(RECIPIENT) < int(SENDER) else f'{SENDER}-{RECIPIENT}',
-                             'type': 'direct', 'participant_ids': [SENDER, RECIPIENT]},
+            return {'data': {'id': '-'.join(sorted((sender, RECIPIENT), key=int)),
+                             'type': 'direct', 'participant_ids': [sender, RECIPIENT]},
                     'includes': {'users': [{'id': RECIPIENT, 'receives_your_chat': 'encrypted'}]}}
         if path == 'users/me':
-            return {'data': {'id': SENDER}}
+            return {'data': {'id': sender}}
         raise AssertionError('unexpected read ' + path)
 
     def send_direct_message(self, sender_id, recipient_id, text, allowed_modes=('unencrypted',)):
@@ -95,9 +140,12 @@ class HostedBase(unittest.TestCase):
             follow_redirects=False)
         self.assertEqual(changed.status_code, 303)
 
-    def connect(self):
-        self.settings.token_path.write_text('{}', encoding='utf-8')
-        self.settings.account_path.write_text(json.dumps(self.x.whoami()), encoding='utf-8')
+    def connect(self, owner='user-1'):
+        """Save an X connection for one app user (kai is user 1)."""
+        client = self.x.for_owner(owner)
+        client.token_path.parent.mkdir(parents=True, exist_ok=True)
+        client.token_path.write_text('{}', encoding='utf-8')
+        client.account_path.write_text(json.dumps(client.whoami()), encoding='utf-8')
 
     def ready_after_login(self):
         changed = self.client.post('/account/password', data={'csrf': self.csrf('/account/password'),
@@ -344,6 +392,102 @@ class ContactBasisTests(HostedBase):
         sent = self.client.post(f'{path}/candidates/{RECIPIENT}/send', data=self.send_form(draft_url))
         self.assertEqual(sent.status_code, 200)
         self.assertEqual(len(self.x.sent), 1)
+
+
+class TeamTests(HostedBase):
+    """Several app users: each connects their own X account; campaigns are shared."""
+    prepared = ContactBasisTests.prepared
+    send_form = ContactBasisTests.send_form
+
+    def teammate(self, sender='222'):
+        """Sign in a second app user (mai) in their own browser, connected to X account `sender`."""
+        from app.auth import create_user
+        with self.client.app.state.sessions.begin() as db:
+            owner = f'user-{create_user(db, "mai", "Mai-Long-Password-1", must_change=False).id}'
+        other = TestClient(self.client.app, base_url=BASE)
+        signed_in = other.post('/login', data={'csrf': self.csrf_in(other, '/login'), 'username': 'mai',
+                                               'password': 'Mai-Long-Password-1', 'next': '/'}, follow_redirects=False)
+        self.assertEqual(signed_in.status_code, 303)
+        if sender:
+            self.x.identities[owner] = sender
+            self.connect(owner)
+        return other, owner
+
+    def csrf_in(self, client, path):
+        return re.search(r'name="csrf" value="([^"]+)"', client.get(path).text).group(1)
+
+    def test_each_user_connects_and_disconnects_their_own_x_account(self):
+        self.ready()
+        self.connect()
+        other, owner = self.teammate(sender=None)
+        self.assertIn('X not connected', other.get('/').text)
+        self.assertIn('@genaifund_test', self.client.get('/').text)
+        # mai signs in with X through the browser flow; kai's connection is untouched.
+        self.x.identities[owner] = '222'
+        start = other.post('/auth/x/connect', data={'csrf': self.csrf_in(other, '/settings')}, follow_redirects=False)
+        state = parse_qs(urlsplit(start.headers['location']).query)['state'][0]
+        self.assertEqual(other.get(f'/auth/x/callback?state={state}&code=abc', follow_redirects=False).status_code, 303)
+        self.assertIn('@genaifund_222', other.get('/settings').text)
+        self.assertIn('@genaifund_test', self.client.get('/settings').text)
+        other.post('/auth/x/disconnect', data={'csrf': self.csrf_in(other, '/settings')})
+        self.assertIn('X not connected', other.get('/').text)
+        self.assertIn('@genaifund_test', self.client.get('/').text)
+
+    def test_an_old_shared_connection_is_not_handed_to_any_user(self):
+        self.ready()
+        self.settings.token_path.write_text('{}', encoding='utf-8')
+        self.settings.account_path.write_text(json.dumps({'id': SENDER, 'username': 'old_shared'}), encoding='utf-8')
+        page = self.client.get('/').text
+        self.assertIn('X not connected', page)
+        self.assertNotIn('old_shared', page)
+
+    def own_campaign(self, client, name):
+        created = client.post('/campaigns', data={'csrf': self.csrf_in(client, '/campaigns/new'), 'name': name,
+            'segment': 'Robotics founders', 'source_type': 'topic', 'source_value': 'robotics'}, follow_redirects=False)
+        self.assertEqual(created.status_code, 303)
+        return created.headers['location']
+
+    def test_search_uses_the_account_of_whoever_clicks(self):
+        self.prepared()  # kai (user-1) found people in kai's campaign
+        self.assertEqual(self.x.discovered, ['user-1'])
+        other, owner = self.teammate()
+        path = self.own_campaign(other, 'Mai robots')
+        other.post(path + '/discover', data={'csrf': self.csrf_in(other, path), 'confirm_paid': 'yes'})
+        self.assertEqual(self.x.discovered, ['user-1', owner])
+
+    def test_each_user_sees_and_uses_only_their_own_campaigns(self):
+        path, draft_url = self.prepared()  # kai's campaign, with an approved message
+        other, owner = self.teammate()
+        home = other.get('/').text
+        self.assertNotIn('Robots', home)
+        self.assertIn('No campaigns yet', home)
+        for url in (path, draft_url, f'/inbox/{RECIPIENT}'):
+            self.assertEqual(other.get(url).status_code, 404, url)
+        csrf = self.csrf_in(other, '/')
+        for action in ('/discover', '/archive', f'/candidates/{RECIPIENT}/review', f'/candidates/{RECIPIENT}/send'):
+            self.assertEqual(other.post(path + action, data={'csrf': csrf, 'confirm_paid': 'yes',
+                                                              'state': 'dismissed'}).status_code, 404, action)
+        self.assertNotIn('robot_builder', other.get('/inbox').text)
+        self.assertEqual(self.x.sent, [])
+        # mai's own campaign is hers alone, and kai still has his.
+        mine = self.own_campaign(other, 'Mai robots')
+        self.assertIn('Mai robots', other.get('/').text)
+        self.assertEqual(self.client.get(mine).status_code, 404)
+        kai_home = self.client.get('/').text
+        self.assertIn('Robots', kai_home)
+        self.assertNotIn('Mai robots', kai_home)
+        self.assertEqual(self.client.get(path).status_code, 200)
+
+    def test_campaigns_from_before_go_to_the_first_user(self):
+        from app.models import Campaign
+        self.ready()
+        with self.client.app.state.sessions.begin() as db:
+            db.add(Campaign(name='Old', segment='Older campaign', source_type='topic', source_value='robots'))
+        restarted = TestClient(create_app(self.settings, self.x), base_url=BASE)
+        with restarted:
+            pass  # startup assigns owners
+        with self.client.app.state.sessions() as db:
+            self.assertEqual(db.query(Campaign).filter_by(name='Old').one().user_id, 1)
 
 
 class StopHintTests(unittest.TestCase):

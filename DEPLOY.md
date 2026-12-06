@@ -98,7 +98,8 @@ app can send messages from a real X account.
 3. Create a small campaign, find people, write and approve a message.
 4. Use Settings → **Test with your own accounts** to send to your second account,
    reply from it, then **Check for replies**.
-5. Disconnect your X account before giving the link to Kai.
+5. Your X connection and campaigns belong to your app login only. Kai signs in
+   as `kai`, connects their own X account and starts with no campaigns.
 
 ## Everyday commands
 

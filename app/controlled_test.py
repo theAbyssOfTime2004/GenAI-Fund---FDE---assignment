@@ -22,7 +22,7 @@ def normalize_test_form(name, handle, attestation):
     return name, handle, attestation
 
 
-def create_controlled_campaign(sessions, x_client, name, handle, attestation):
+def create_controlled_campaign(sessions, x_client, name, handle, attestation, user_id=None):
     """Return (campaign_id, recipient_id, created); an owned recipient keeps a single controlled-test campaign."""
     name, handle, attestation = normalize_test_form(name, handle, attestation)
     user = x_client.lookup_test_account(handle)  # One user lookup; no post search.
@@ -40,14 +40,16 @@ def create_controlled_campaign(sessions, x_client, name, handle, attestation):
         candidate.bio = user.get('description') if isinstance(user.get('description'), str) else ''
         candidate.updated_at = utcnow()
         db.flush()
+        # user_id: hosted mode, the app user who owns the test; local mode, None.
+        owner = Campaign.user_id.is_(None) if user_id is None else Campaign.user_id == user_id
         existing = db.scalar(select(Campaign).where(Campaign.is_controlled_test.is_(True),
-            Campaign.test_recipient_id == candidate.id).order_by(Campaign.id))
+            Campaign.test_recipient_id == candidate.id, owner).order_by(Campaign.id))
         if existing:
             # Same account under a changed handle: reuse its campaign instead of splitting history.
             return existing.id, candidate.id, False
         campaign = Campaign(name=name, segment='Controlled delivery test between operator-owned accounts. Not a sourcing or investment assessment.',
             source_type='seeds', source_value=handle, is_controlled_test=True,
-            test_recipient_id=candidate.id, test_attestation=attestation)
+            test_recipient_id=candidate.id, test_attestation=attestation, user_id=user_id)
         db.add(campaign)
         db.flush()
         db.add(CampaignCandidate(campaign_id=campaign.id, candidate_id=candidate.id,

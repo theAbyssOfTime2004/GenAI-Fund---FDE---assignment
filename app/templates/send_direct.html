@@ -14,7 +14,7 @@
   {% else %}
 
   {% set blocked = permission and permission.status in ['opted_out', 'already_contacted'] %}
-  {% set opt_history = permission_history|selectattr('status', 'equalto', 'opted_out')|list %}
+  {% set opt_history = permission_history|selectattr('status', 'equalto', 'opted_out')|selectattr('sender_id', 'equalto', chat.sender_id)|list %}
   {% set basis_ok = not blocked and (not opt_history or (permission and permission.status == 'consented')) %}
   {% set action = '/campaigns/' ~ campaign.id ~ '/candidates/' ~ candidate.id ~ '/permission' %}
   <div id="basis" class="help" style="margin:-6px 0 14px">

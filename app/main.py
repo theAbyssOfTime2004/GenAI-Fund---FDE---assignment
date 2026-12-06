@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import base64
 import hashlib
 import json
+import re
 import secrets
 import time
 from urllib.parse import urlencode
@@ -38,6 +39,7 @@ from app.resolution import resolve_denied_setup
 APPROVAL_MINUTES = 60
 X_SCOPES = 'tweet.read users.read dm.read dm.write offline.access'
 PUBLIC_PATHS = ('/login', '/health', '/static/')
+CAMPAIGN_PATH = re.compile(r'/campaigns/([0-9]+)(?:/|$)')
 
 
 class LoginRequired(Exception):
@@ -120,6 +122,12 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             with sessions.begin() as db:
                 if user_count(db) == 0:
                     create_user(db, settings.admin_username, settings.admin_password, must_change=True)
+        if settings.hosted:
+            with sessions.begin() as db:
+                # Campaigns from before per-user campaigns belong to the first app user (the owner).
+                first = db.scalar(select(func.min(User.id)))
+                if first is not None:
+                    db.execute(update(Campaign).where(Campaign.user_id.is_(None)).values(user_id=first))
         with sessions.begin() as db:
             db.execute(update(SyncRun).where(SyncRun.status == 'running').values(
                 status='interrupted', summary='App stopped during sync. Saved pages and cursor were kept; no automatic retry was made.'))
@@ -150,6 +158,13 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         if user.must_change_password and path not in ('/account/password', '/logout'):
             raise LoginRequired('/account/password')
         request.state.user = user
+        # Every campaign page and action is for its owner only; others get "not found".
+        match = CAMPAIGN_PATH.match(path)
+        if match:
+            with sessions() as db:
+                owner = db.scalar(select(Campaign.user_id).where(Campaign.id == int(match.group(1))))
+            if owner != user.id:
+                raise HTTPException(404, 'Campaign not found.')
 
     app = FastAPI(title='GenAI Fund Outreach', lifespan=lifespan, dependencies=[Depends(require_login)])
     app.state.settings = settings
@@ -213,9 +228,52 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         return RedirectResponse(exc.target, status_code=303)
 
     def chat_owner(request):
+        # Hosted: the signed-in user, so each user has their own X connection.
+        user = getattr(request.state, 'user', None)
+        if settings.hosted and user is not None:
+            return f'user-{user.id}'
         if 'chat_owner' not in request.session:
             request.session['chat_owner'] = secrets.token_urlsafe(32)
         return request.session['chat_owner']
+
+    def x_api(request):
+        """The X client for this request: the signed-in user's account in hosted mode."""
+        if not direct_mode:
+            return app.state.x_client
+        client = chat_manager.client(chat_owner(request))
+        if client is None:
+            raise HTTPException(401, 'Sign in to the app first.')
+        return client
+
+    def owner_id(request):
+        """Hosted: the signed-in user's id, who owns the campaigns they create. Local: None."""
+        user = getattr(request.state, 'user', None)
+        return user.id if settings.hosted and user is not None else None
+
+    def own_campaigns(query, request):
+        """Limit a Campaign query to the campaigns this request may see."""
+        if not settings.hosted:
+            return query
+        return query.where(Campaign.user_id == owner_id(request))
+
+    def visible_ids(db, request):
+        """Campaign ids this request may see, or None for all (local mode)."""
+        if not settings.hosted:
+            return None
+        return set(db.scalars(own_campaigns(select(Campaign.id), request)))
+
+    def visible_candidate(db, request, recipient_id):
+        """Hosted: a person is visible only through one of the user's own campaigns."""
+        ids = visible_ids(db, request)
+        if ids is not None and not db.scalar(select(CampaignCandidate.candidate_id).where(
+                CampaignCandidate.candidate_id == recipient_id, CampaignCandidate.campaign_id.in_(ids)).limit(1)):
+            raise HTTPException(404, 'Candidate not found.')
+
+    def own_attempts(query, ids):
+        """Limit a SendAttempt query to sends of messages from the visible campaigns."""
+        if ids is None:
+            return query
+        return query.where(SendAttempt.draft_id.in_(select(Draft.id).where(Draft.campaign_id.in_(ids))))
 
     def approvals(request):
         """Active session approvals as {scope: whole minutes left}."""
@@ -342,10 +400,16 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             raise HTTPException(400, 'X sign in was cancelled. Nothing was connected. Click Connect X to try again.')
         from starlette.concurrency import run_in_threadpool
 
+        client = x_api(request)
+        owner = chat_owner(request)
+
         def finish():
-            app.state.x_client.exchange_code(request.query_params['code'], pending['verifier'])
-            account = app.state.x_client.whoami()
-            remember_account(account)
+            client.exchange_code(request.query_params['code'], pending['verifier'])
+            account = client.whoami()
+            if direct_mode:
+                chat_manager.remember(owner, account)
+            else:
+                remember_account(account)
             return account
         try:
             await run_in_threadpool(finish)
@@ -358,7 +422,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     async def disconnect_x(request: Request):
         await checked_form(request)
         chat_manager.lock()
-        app.state.x_client.disconnect()
+        x_api(request).disconnect()
         return RedirectResponse('/settings?disconnected=1', status_code=303)
 
     def remember_account(account):
@@ -367,7 +431,9 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         temporary.write_text(json.dumps(account), encoding='utf-8')
         temporary.replace(settings.account_path)
 
-    def connected_account():
+    def connected_account(request):
+        if direct_mode:
+            return chat_manager.account(chat_owner(request))
         try:
             data = json.loads(settings.account_path.read_text(encoding='utf-8'))
             return data if isinstance(data, dict) and settings.token_path.is_file() else None
@@ -377,17 +443,25 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
     @app.get('/')
     def home(request: Request):
         with sessions() as db:
-            campaigns = db.scalars(select(Campaign).order_by(Campaign.id.desc())).all()
-            count = db.scalar(select(func.count()).select_from(Candidate))
+            campaigns = db.scalars(own_campaigns(select(Campaign), request).order_by(Campaign.id.desc())).all()
+            ids = visible_ids(db, request)
+
+            def mine(query, column):
+                return query if ids is None else query.where(column.in_(ids))
+            count = (db.scalar(select(func.count()).select_from(Candidate)) if ids is None else
+                     db.scalar(select(func.count(func.distinct(CampaignCandidate.candidate_id)))
+                               .where(CampaignCandidate.campaign_id.in_(ids))))
             chat = chat_manager.status(chat_owner(request))
-            attention = attention_items(db, chat['sender_id'] if chat['unlocked'] else None)
-            shortlisted = db.scalar(select(func.count()).select_from(CampaignCandidate)
-                                    .where(CampaignCandidate.review_state == 'shortlisted')) or 0
-            approved = db.scalar(select(func.count()).select_from(Draft).where(Draft.status == 'approved')) or 0
-            sent = db.scalar(select(func.count()).select_from(SendAttempt).where(SendAttempt.status == 'accepted')) or 0
-            per_campaign = dict(db.execute(select(CampaignCandidate.campaign_id, func.count())
-                                           .group_by(CampaignCandidate.campaign_id)).all())
-            progress = campaign_progress(db)
+            attention = attention_items(db, chat['sender_id'] if chat['unlocked'] else None, ids)
+            shortlisted = db.scalar(mine(select(func.count()).select_from(CampaignCandidate)
+                                    .where(CampaignCandidate.review_state == 'shortlisted'), CampaignCandidate.campaign_id)) or 0
+            approved = db.scalar(mine(select(func.count()).select_from(Draft).where(Draft.status == 'approved'),
+                                      Draft.campaign_id)) or 0
+            sent = db.scalar(own_attempts(select(func.count()).select_from(SendAttempt)
+                                          .where(SendAttempt.status == 'accepted'), ids)) or 0
+            per_campaign = dict(db.execute(mine(select(CampaignCandidate.campaign_id, func.count()),
+                                                CampaignCandidate.campaign_id).group_by(CampaignCandidate.campaign_id)).all())
+            progress = campaign_progress(db, ids)
         active = [campaign for campaign in campaigns if not campaign.archived_at]
         archived = sorted((campaign for campaign in campaigns if campaign.archived_at),
                           key=lambda campaign: campaign.archived_at, reverse=True)
@@ -413,21 +487,25 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             'people_per_campaign': per_campaign, 'progress': progress,
             'token_saved': settings.token_path.is_file()})
 
-    def campaign_progress(db):
-        """Per campaign: counts at each step and the one next action, from local records only."""
+    def campaign_progress(db, ids=None):
+        """Per campaign: counts at each step and the one next action, from local records only.
+        ids: only these campaigns (hosted mode); None for all."""
         stats = {}
 
         def bucket(campaign_id):
             return stats.setdefault(campaign_id, {'people': 0, 'unreviewed': 0, 'shortlisted': 0, 'no_message': 0,
                                                   'to_approve': 0, 'to_send': 0, 'sent': 0, 'check': 0})
-        links = db.scalars(select(CampaignCandidate)).all()
-        drafts = {(d.campaign_id, d.candidate_id): d for d in db.scalars(select(Draft).where(Draft.status != 'superseded'))}
+        links = db.scalars(select(CampaignCandidate) if ids is None else
+                           select(CampaignCandidate).where(CampaignCandidate.campaign_id.in_(ids))).all()
+        drafts = {(d.campaign_id, d.candidate_id): d for d in db.scalars(select(Draft).where(Draft.status != 'superseded'))
+                  if ids is None or d.campaign_id in ids}
         sent_draft_ids, check_draft_ids = set(), set()
         for model in (SendAttempt, ControlledTestSend):
             for attempt in db.scalars(select(model)):
                 (sent_draft_ids if attempt.status == 'accepted' else check_draft_ids
                  if attempt.status in ('unknown',) else set()).add(attempt.draft_id)
-        sent_recipients = {a.recipient_id for a in db.scalars(select(SendAttempt).where(SendAttempt.status == 'accepted'))}
+        sent_recipients = {a.recipient_id for a in db.scalars(own_attempts(
+            select(SendAttempt).where(SendAttempt.status == 'accepted'), ids))}
         for link in links:
             row = bucket(link.campaign_id)
             row['people'] += 1
@@ -495,7 +573,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         return render(request, 'settings.html', {'oauth_configured': settings.oauth_configured,
             'token_saved': settings.token_path.is_file(), 'llm_configured': settings.llm_configured,
             'llm_model': settings.llm_model, 'chat': chat_manager.status(chat_owner(request)),
-            'account': connected_account(), 'redirect_uri': settings.redirect_uri})
+            'account': connected_account(request), 'redirect_uri': settings.redirect_uri})
 
     @app.post('/chat/unlock')
     async def unlock_chat(request: Request):
@@ -541,15 +619,15 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             return render(request, 'controlled_test_form.html', {'values': values, 'error': str(exc)}, 422)
         with sessions() as db:
             # One controlled test per owned recipient: repeat tests are new revisions in the same campaign.
-            existing = db.scalar(select(Campaign).where(Campaign.is_controlled_test.is_(True),
-                Campaign.source_value == handle).order_by(Campaign.id))
+            existing = db.scalar(own_campaigns(select(Campaign).where(Campaign.is_controlled_test.is_(True),
+                Campaign.source_value == handle), request).order_by(Campaign.id))
             if existing:
                 return RedirectResponse(f'/campaigns/{existing.id}/candidates/{existing.test_recipient_id}/draft?existing=handle',
                                         status_code=303)
         try:
             from starlette.concurrency import run_in_threadpool
             campaign_id, candidate_id, created = await run_in_threadpool(create_controlled_campaign,
-                sessions, app.state.x_client, name, handle, attestation)
+                sessions, x_api(request), name, handle, attestation, owner_id(request))
         except (ValueError, XApiError) as exc:
             return render(request, 'controlled_test_form.html', {'values': values, 'error': str(exc)}, 422)
         except Exception:
@@ -563,7 +641,12 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         rows = []
         if chat['unlocked']:
             with sessions() as db:
-                candidates = db.scalars(select(Candidate).order_by(Candidate.updated_at.desc()).limit(100)).all()
+                ids = visible_ids(db, request)
+                query = select(Candidate)
+                if ids is not None:
+                    query = query.where(Candidate.id.in_(select(CampaignCandidate.candidate_id)
+                                                         .where(CampaignCandidate.campaign_id.in_(ids))))
+                candidates = db.scalars(query.order_by(Candidate.updated_at.desc()).limit(100)).all()
                 for candidate in candidates:
                     if candidate.id != chat['sender_id']:
                         rows.append({'candidate': candidate,
@@ -579,6 +662,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             candidate = db.get(Candidate, recipient_id)
             if not candidate:
                 raise HTTPException(404, 'Candidate not found.')
+            visible_candidate(db, request, recipient_id)
+            ids = visible_ids(db, request)
             conversation, events, runs, tracking, permission = None, [], [], None, None
             if chat['unlocked']:
                 sender = chat['sender_id']
@@ -589,7 +674,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
                     SyncRun.recipient_id == recipient_id).order_by(SyncRun.id.desc()).limit(10)).all()
                 tracking = tracking_status(db, sender, recipient_id)
                 permission = db.get(ContactPermission, (sender, recipient_id))
-            links = db.scalars(select(CampaignCandidate).where(CampaignCandidate.candidate_id == recipient_id)).all()
+            links = [link for link in db.scalars(select(CampaignCandidate).where(CampaignCandidate.candidate_id == recipient_id))
+                     if ids is None or link.campaign_id in ids]
         # Hint only: the newest readable message is theirs and may ask to stop.
         latest = next((event for event in events if (event.verified or event.api_authenticated)
                        and event.event_type == 'Message'), None)
@@ -617,6 +703,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         form = await checked_form(request)
         if not confirmed(request, form, 'confirm_sync', 'x_reads'):
             raise HTTPException(422, 'Confirm bounded X reads and local storage of verified private messages before syncing.')
+        with sessions() as db:
+            visible_candidate(db, request, recipient_id)
         try:
             from starlette.concurrency import run_in_threadpool
             await run_in_threadpool(sync_conversation, sessions, chat_manager, chat_owner(request), recipient_id,
@@ -640,7 +728,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         except ValueError as exc:
             return render(request, 'campaign_form.html', {'values': values, 'error': str(exc)}, 422)
         with sessions.begin() as db:
-            campaign = Campaign(**values)
+            campaign = Campaign(**values, user_id=owner_id(request))
             db.add(campaign)
             db.flush()
             campaign_id = campaign.id
@@ -704,8 +792,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
             drafts = {draft.candidate_id: draft.status for draft in db.scalars(select(Draft).where(
                 Draft.campaign_id == campaign_id, Draft.status != 'superseded'))}
             sends = {}
-            for attempt in db.scalars(select(SendAttempt).where(SendAttempt.recipient_id.in_(
-                    [row['link'].candidate_id for row in rows] or ['']))):
+            for attempt in db.scalars(own_attempts(select(SendAttempt).where(SendAttempt.recipient_id.in_(
+                    [row['link'].candidate_id for row in rows] or [''])), visible_ids(db, request))):
                 sends[attempt.recipient_id] = attempt.status
             for row in rows:
                 cid = row['link'].candidate_id
@@ -747,11 +835,13 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         # FastAPI's event loop while X responds.
         from starlette.concurrency import run_in_threadpool
         with campaign_operation(campaign_id):
-            await run_in_threadpool(run_discovery, campaign_id, screen)
+            await run_in_threadpool(run_discovery, campaign_id, screen, None, x_api(request))
         return RedirectResponse(f'/campaigns/{campaign_id}', status_code=303)
 
-    def run_discovery(campaign_id, screen=True, queries=None):
-        """queries: several topic searches to run once each and merge (AI suggested, human approved)."""
+    def run_discovery(campaign_id, screen=True, queries=None, x=None):
+        """queries: several topic searches to run once each and merge (AI suggested, human approved).
+        x: the X client of the user who clicked (hosted mode)."""
+        x = x or app.state.x_client
         with sessions() as db:
             campaign = db.get(Campaign, campaign_id)
             if not campaign:
@@ -778,7 +868,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
                 users, posts, hits, errors = [], [], {}, []
                 for query in queries:
                     try:
-                        found_users, found_posts = app.state.x_client.discover('topic', query)[:2]
+                        found_users, found_posts = x.discover('topic', query)[:2]
                     except XApiError as exc:
                         errors.append(str(exc))
                         per_query.append(0)
@@ -792,8 +882,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
                     raise XApiError(errors[0])
                 next_token = None
             else:
-                result = (app.state.x_client.discover(source_type, source_value, next_token=cursor) if cursor
-                          else app.state.x_client.discover(source_type, source_value))
+                result = (x.discover(source_type, source_value, next_token=cursor) if cursor
+                          else x.discover(source_type, source_value))
                 users, posts = result[0], result[1]
                 next_token = result[2] if len(result) > 2 else None
             with sessions.begin() as db:
@@ -893,7 +983,7 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
         screen = settings.llm_configured and confirmed(request, form, 'confirm_ai_screen', 'ai_share')
         from starlette.concurrency import run_in_threadpool
         with campaign_operation(campaign_id):
-            await run_in_threadpool(run_discovery, campaign_id, screen, queries)
+            await run_in_threadpool(run_discovery, campaign_id, screen, queries, x_api(request))
         search_ideas.pop((chat_owner(request), campaign_id), None)
         return RedirectResponse(f'/campaigns/{campaign_id}', status_code=303)
 
@@ -986,7 +1076,8 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
                 if source['source_id'] == proposal.display_result['source_id']] if proposal else [])
             permission = db.get(ContactPermission, (chat_status['sender_id'], candidate_id)) if chat_status['unlocked'] else None
             tracking = tracking_status(db, chat_status['sender_id'], candidate_id) if chat_status['unlocked'] else None
-            attempts = db.scalars(select(SendAttempt).where(SendAttempt.recipient_id == candidate_id)
+            ids = visible_ids(db, request)
+            attempts = db.scalars(own_attempts(select(SendAttempt).where(SendAttempt.recipient_id == candidate_id), ids)
                                  .order_by(SendAttempt.id.desc())).all()
             setups = db.scalars(select(ConversationSetup).where(ConversationSetup.recipient_id == candidate_id)
                                .order_by(ConversationSetup.id.desc())).all()
@@ -994,6 +1085,12 @@ def create_app(settings=None, x_client=None, llm_client=None, chat_sessions=None
                                       .order_by(ControlledTestSend.id.desc())).all()
             permission_history = db.scalars(select(PermissionEvent).where(PermissionEvent.recipient_id == candidate_id)
                                            .order_by(PermissionEvent.id.desc()).limit(10)).all()
+            if ids is not None:
+                # Hosted: only this user's campaigns and the X account they connected.
+                sender = chat_status['sender_id']
+                setups = [row for row in setups if row.sender_id == sender]
+                test_attempts = [row for row in test_attempts if row.campaign_id in ids]
+                permission_history = [row for row in permission_history if row.sender_id == sender]
         return render(request, 'draft.html', {'campaign': campaign, 'candidate': candidate,
             'link': link, 'evidence': evidence, 'draft': current, 'history': history, 'sources': sources,
             'generations': generations, 'llm_configured': settings.llm_configured, 'llm_model': settings.llm_model,

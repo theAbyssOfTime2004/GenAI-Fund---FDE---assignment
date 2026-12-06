@@ -22,8 +22,10 @@ def _latest(rows, key):
     return latest
 
 
-def attention_items(db, sender_id=None):
-    """Return {'blocked': [...], 'replies': [...], 'reply_count': int, 'next': [...]}.
+def attention_items(db, sender_id=None, campaign_ids=None):
+    """campaign_ids: only these campaigns (hosted mode: the user's own); None for all.
+
+    Return {'blocked': [...], 'replies': [...], 'reply_count': int, 'next': [...]}.
 
     Each item is a dict with 'title', 'detail' and 'href'.
     """
@@ -39,10 +41,11 @@ def attention_items(db, sender_id=None):
     def sender_note(row):
         return '' if sender_id else f'Sender {row.sender_id}. '
 
-    campaigns = {campaign.id: campaign for campaign in db.scalars(select(Campaign))}
+    campaigns = {campaign.id: campaign for campaign in db.scalars(select(Campaign))
+                 if campaign_ids is None or campaign.id in campaign_ids}
     active = {campaign_id for campaign_id, campaign in campaigns.items() if not campaign.archived_at}
     candidates = {candidate.id: candidate for candidate in db.scalars(select(Candidate))}
-    drafts = {draft.id: draft for draft in db.scalars(select(Draft))}
+    drafts = {draft.id: draft for draft in db.scalars(select(Draft)) if draft.campaign_id in campaigns}
 
     def handle(recipient_id):
         candidate = candidates.get(recipient_id)
@@ -56,10 +59,14 @@ def attention_items(db, sender_id=None):
     # 1. Uncertain writes always come first, even in archived campaigns: they block retries.
     for attempt in uncertain_rows(SendAttempt):
         draft = drafts.get(attempt.draft_id)
+        if campaign_ids is not None and draft is None:
+            continue  # another user's campaign
         blocked.append({'title': f'Send outcome unknown for {handle(attempt.recipient_id)}',
             'detail': sender_note(attempt) + 'Check the conversation on X before doing anything else. Retrying is blocked.',
             'href': draft_href(draft.campaign_id, attempt.recipient_id, '#send') if draft else '/inbox'})
     for attempt in uncertain_rows(ControlledTestSend):
+        if attempt.campaign_id not in campaigns:
+            continue
         blocked.append({'title': f'Controlled test outcome unknown for {handle(attempt.recipient_id)}',
             'detail': sender_note(attempt) + 'Check the conversation on X. Retrying is blocked.',
             'href': draft_href(attempt.campaign_id, attempt.recipient_id, '#send')})

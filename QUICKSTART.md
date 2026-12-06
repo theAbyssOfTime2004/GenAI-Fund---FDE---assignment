@@ -8,7 +8,8 @@ message. You approve every message. Nothing is sent automatically.
 1. Open the link you received and sign in with your username and one-time password.
 2. Choose your own password.
 3. Go to **Settings → Connect X** and sign in with the X account that should send
-   the messages.
+   your messages. Each person with an app login has their own X account and
+   their own campaigns; nobody else can see or use yours.
 
 ## Every campaign
 
