@@ -20,6 +20,30 @@ Run on the operator's Mac with `APP_MODE=hosted`.
 Result: a plain DM reaches a recipient who uses encrypted X Chat, and the sender
 needs no passcode.
 
+## AI providers (December 6, 2026)
+
+Measured with `scripts/llm_speed.py` (the app's real calls on sample public text) and
+in the app through the ngrok link.
+
+| Step | Qwen3.8 27B, mlx-vlm (Mac) | Qwen4 35B-A3B, oMLX (Mac) | **qwen/qwen3.8-flash, OpenRouter** |
+| --- | --- | --- | --- |
+| Screen one person | about 16 s | about 1 s, 0 failures | **about 1.1 s, 0 failures** |
+| Suggest searches | about 37 s | 5 to 9 s | **2.4 s** |
+| Write one message (up to 5 calls) | 1 to 2 min | about 8 s | **5 to 6 s, 4/4 ai_written** |
+| Memory on the Mac | about 17 GB | about 22 GB, often at the limit | none |
+
+Settings that made each one reliable:
+
+- **oMLX:** `LLM_JSON_MODE=plain` (its forced JSON turned drafts into `"..."`),
+  `LLM_THINKING=off` (hidden thinking used up the token cap), KV cache compression on,
+  and few other apps open (requests failed with HTTP 507 when browser tabs used 7 GB).
+- **OpenRouter:** `LLM_THINKING=off` (sent as `reasoning.enabled=false`). A separate API
+  key with a spending limit keeps it apart from other apps. Cost of the test runs was
+  under one cent; a message costs about $0.002 at listed prices.
+
+Also seen live: an AI draft for a discovered person was written, reviewed and approved
+in the app through the ngrok link, and **not sent**, as it was a real company.
+
 ## Original submission (November 2026, local mode)
 
 | Check | Result |
@@ -45,7 +69,7 @@ key recovery) was fixed with regression tests.
 ## Automated checks
 
 ```bash
-.venv/bin/python -m unittest discover -s tests   # 198 tests on MaiDang/hosted-revamp
+.venv/bin/python -m unittest discover -s tests   # 214 tests on MaiDang/hosted-revamp
 .venv/bin/python -m unittest test_send_ledger    # 2 tests
 ```
 
