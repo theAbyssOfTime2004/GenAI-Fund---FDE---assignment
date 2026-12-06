@@ -7,8 +7,11 @@ server disk. One small server is enough. Time needed: about 30 to 45 minutes.
 
 Use one of these. Both have an "always free" small Linux machine:
 
-- **Oracle Cloud Always Free**: an AMD "VM.Standard.E2.1.Micro" (x86, 1 GB RAM)
-  with Ubuntu. Choose x86, not Ampere (ARM): the optional Chat SDK only ships for x86.
+- **Oracle Cloud Always Free**: an Ampere "VM.Standard.A1.Flex" (ARM) with
+  1 to 2 OCPUs and 6 to 12 GB RAM, Ubuntu. If Ampere shows "out of capacity", try
+  another availability domain later, or use the AMD "VM.Standard.E2.1.Micro"
+  (1 GB RAM; add a swap file before building). The optional Chat SDK has wheels
+  for both x86 and ARM.
 - **Google Cloud free tier**: an `e2-micro` in a US region with Ubuntu.
 
 Both ask for a card to check your identity. Check the free tier rules on their
