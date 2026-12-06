@@ -500,6 +500,9 @@ class LLMClient:
                     if response.status_code != 400:
                         break
             if response.status_code != 200:
+                if response.status_code == 507:
+                    raise LLMError('The AI server does not have enough free memory to load the model. '
+                                   'Close other apps (browser tabs can use several GB) and try again.')
                 message = {401: 'AI credentials were rejected.', 403: 'AI access was denied.',
                            429: 'AI rate limit or quota reached.'}.get(response.status_code,
                            'AI provider could not complete the request.')

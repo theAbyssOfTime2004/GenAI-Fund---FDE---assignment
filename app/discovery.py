@@ -92,6 +92,7 @@ def screen_discovered(llm_client, campaign_audience, discovered):
     screened = 0
     failed = 0
     failed_ids = set()
+    first_error = ''
     connection_broken = False
     for item in discovered:
         candidate_id = item['candidate_id']
@@ -118,7 +119,8 @@ def screen_discovered(llm_client, campaign_audience, discovered):
             )
             failed += 1
             failed_ids.add(candidate_id)
-        except LLMError:
+        except LLMError as exc:
+            first_error = first_error or str(exc)
             assessments[candidate_id] = (
                 'Needs evidence',
                 'AI screening could not evaluate this account. '
@@ -129,7 +131,7 @@ def screen_discovered(llm_client, campaign_audience, discovered):
 
     mode = 'unavailable' if screened == 0 and failed > 0 else 'ai'
     return assessments, {'mode': mode, 'screened': screened, 'failed': failed, 'total': total,
-                         'failed_ids': failed_ids}
+                         'failed_ids': failed_ids, 'first_error': first_error}
 
 
 def skipped_screening(discovered):
@@ -177,7 +179,8 @@ def discovery_summary(user_count, post_count, stats):
     if stats['mode'] == 'unconfigured':
         return base + ' AI screening is not configured; accounts were saved as Needs evidence for manual review.'
     if stats['mode'] == 'unavailable':
-        return base + ' AI screening was unavailable; accounts were saved as Needs evidence for manual review.'
+        reason = f" Reason: {stats['first_error']}" if stats.get('first_error') else ''
+        return base + ' AI screening was unavailable; accounts were saved as Needs evidence for manual review.' + reason
     if stats['failed']:
         return (base + f" Screened {stats['screened']}/{stats['total']} accounts with AI; "
                 f"{stats['failed']} left as Needs evidence (AI unavailable). Human review required.")
