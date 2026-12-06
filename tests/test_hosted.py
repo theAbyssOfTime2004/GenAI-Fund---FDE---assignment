@@ -389,3 +389,24 @@ class OwnAccountTestTests(HostedBase):
         self.assertNotEqual(self.x.sent[0][2], self.x.sent[1][2])  # every test message is different
         with self.client.app.state.sessions() as db:
             self.assertEqual(db.get(ContactPermission, (SENDER, RECIPIENT)).status, 'consented')
+
+
+class RedirectUriTests(unittest.TestCase):
+    def load(self, env):
+        import os
+        from unittest import mock
+        from app.config import load_settings
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, env, clear=False):
+            return load_settings(Path(root)).redirect_uri
+
+    def test_public_url_wins_over_an_old_local_callback(self):
+        self.assertEqual(self.load({'APP_PUBLIC_URL': 'https://demo.example.com',
+                                    'X_REDIRECT_URI': 'http://127.0.0.1:3000/auth/x/callback'}),
+                         'https://demo.example.com/auth/x/callback')
+
+    def test_matching_or_local_callbacks_are_kept(self):
+        self.assertEqual(self.load({'APP_PUBLIC_URL': 'https://demo.example.com',
+                                    'X_REDIRECT_URI': 'https://demo.example.com/auth/x/callback'}),
+                         'https://demo.example.com/auth/x/callback')
+        self.assertEqual(self.load({'APP_PUBLIC_URL': '', 'X_REDIRECT_URI': 'http://127.0.0.1:3000/auth/x/callback'}),
+                         'http://127.0.0.1:3000/auth/x/callback')

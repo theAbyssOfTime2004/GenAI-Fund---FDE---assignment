@@ -94,6 +94,15 @@ def _json_mode(raw):
     return value
 
 
+def _redirect_uri(configured, public_url, default):
+    """With a public URL, X must send people back to that same site, or the
+    login cookie (set for the public site) is missing and every form fails."""
+    configured = (configured or '').strip()
+    if public_url and (not configured or urlsplit(configured).hostname != urlsplit(public_url).hostname):
+        return default
+    return configured or default
+
+
 def _thinking(raw):
     value = (raw or 'default').strip().lower()
     if value not in ('default', 'off'):
@@ -126,7 +135,7 @@ def load_settings(root: Path = ROOT) -> Settings:
         root=root, data_dir=data_dir,
         database_url='sqlite:///' + (data_dir / 'outreach.sqlite3').as_posix(),
         client_id=values.get('X_CLIENT_ID', ''), client_secret=values.get('X_CLIENT_SECRET', ''),
-        redirect_uri=values.get('X_REDIRECT_URI') or default_redirect,
+        redirect_uri=_redirect_uri(values.get('X_REDIRECT_URI'), public_url, default_redirect),
         hosted=hosted, public_url=public_url,
         admin_username=values.get('ADMIN_USERNAME', '').strip(),
         admin_password=values.get('ADMIN_PASSWORD', ''),
