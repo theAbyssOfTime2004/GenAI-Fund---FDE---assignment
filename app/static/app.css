@@ -179,8 +179,14 @@ input:focus,textarea:focus,select:focus{outline:2px solid #9ccdb2;border-color:v
 
 @media (max-width:860px){
   .shell{grid-template-columns:1fr}
-  .sidebar{position:static;height:auto;flex-direction:row;flex-wrap:wrap;align-items:center;padding:12px}
-  .brand{padding:4px 8px}.sidebar-foot{margin:0;border:0;padding:0;flex-direction:row;width:100%}
+  /* Phone: logo and account on one row, the three sections as tabs below. */
+  .sidebar{position:static;height:auto;flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px;padding:10px 12px}
+  .brand{padding:2px 4px;flex:1;font-size:15px}.brand br,.brand .help{display:none}
+  .sidebar-foot{order:1;margin:0;border:0;padding:0;flex-direction:row;align-items:center;gap:10px}
+  .sidebar-foot .muted{display:none}.sidebar-foot .linkbutton{padding:8px 2px}
+  .account-chip{padding:6px 10px}
+  .navlink{order:2;flex:1 1 0;justify-content:center;padding:9px 4px;font-size:13px;white-space:nowrap}
+  .nav-icon{display:none}
   main{padding:20px 16px 48px}
   .split{grid-template-columns:1fr}.sticky{position:static}
   h1{font-size:24px}
