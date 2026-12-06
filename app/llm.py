@@ -395,6 +395,16 @@ def validate_screen_result(result):
     return label, SCREEN_REASON_LABELS[reason_code]
 
 
+def thinking_off_fields(endpoint):
+    """How each kind of server is asked to skip hidden thinking (LLM_THINKING=off)."""
+    host = endpoint.hostname or ''
+    if host == 'openrouter.ai' or host.endswith('.openrouter.ai'):
+        return {'reasoning': {'enabled': False}}  # OpenRouter's own reasoning switch
+    if host in ('127.0.0.1', 'localhost', '::1'):
+        return {'chat_template_kwargs': {'enable_thinking': False}}  # oMLX, vLLM, mlx servers
+    return {}  # other hosted APIs may reject unknown fields
+
+
 def parse_json_reply(content):
     """JSON from a reply that may be wrapped in a ```json fence or short extra text."""
     text = str(content or '').strip()
@@ -493,8 +503,7 @@ class LLMClient:
                               # max_completion_tokens and some reject requests that send both.
                               ('max_tokens' if local_http else 'max_completion_tokens'): max_tokens,
                               **({'response_format': response_format} if response_format else {}),
-                              **({'chat_template_kwargs': {'enable_thinking': False}}
-                                 if settings.llm_thinking == 'off' else {}),
+                              **(thinking_off_fields(endpoint) if settings.llm_thinking == 'off' else {}),
                               'messages': [{'role': 'system', 'content': system_prompt},
                                            {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}]})
                     if response.status_code != 400:

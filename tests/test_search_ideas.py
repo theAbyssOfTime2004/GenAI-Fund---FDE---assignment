@@ -264,6 +264,14 @@ class ThinkingSettingTests(unittest.TestCase):
         LLMClient(settings, httpx.MockTransport(handler)).screen('Robotics founder', [])
         return seen[0]
 
+    def test_thinking_off_uses_each_providers_switch(self):
+        from urllib.parse import urlsplit
+        from app.llm import thinking_off_fields
+        self.assertEqual(thinking_off_fields(urlsplit('https://openrouter.ai/api/v1')), {'reasoning': {'enabled': False}})
+        self.assertEqual(thinking_off_fields(urlsplit('http://127.0.0.1:8000/v1')),
+                         {'chat_template_kwargs': {'enable_thinking': False}})
+        self.assertEqual(thinking_off_fields(urlsplit('https://api.openai.com/v1')), {})
+
     def test_thinking_off_is_sent_only_when_asked(self):
         self.assertEqual(self.body_for('off')['chat_template_kwargs'], {'enable_thinking': False})
         self.assertNotIn('chat_template_kwargs', self.body_for('default'))
