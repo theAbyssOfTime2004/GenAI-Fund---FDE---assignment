@@ -3,6 +3,28 @@
 What has been checked live with real X accounts, and what has not. All live sends
 went only to the operator's own accounts (A sends; B and C receive).
 
+## Deployed server (December 7, 2026)
+
+Google Cloud `e2-micro` (free tier, US region, Ubuntu 24.04) with Docker Compose
+and Caddy, following [DEPLOY.md](DEPLOY.md), at an `sslip.io` address. AI through
+OpenRouter (`qwen/qwen3.8-flash`).
+
+| Check | Result |
+| --- | --- |
+| HTTPS | Let's Encrypt certificate issued by Caddy; HTTP redirects to HTTPS; HSTS and `X-Frame-Options: DENY` sent |
+| `/health` from outside | 200. Answered 502 for about a minute while the app container started |
+| Login page, sign in, forced password change | Worked |
+| Connect X | Worked after the server's callback URL was added in the X developer portal (before that, X showed "You weren't able to give access to the App") |
+| Find people with AI screening | Worked |
+| AI draft for a discovered person | Written from their public posts and ending with the campaign's closing line; **not sent**, as it was a stranger |
+
+Setup notes found on the way (now in DEPLOY.md): swap is needed on 1 GB RAM,
+`newgrp` is missing on Google's Ubuntu image (reconnect SSH instead), and the
+VM must not be stopped, or its IP and the web address change.
+
+Not yet checked on the server: sending and reply tracking. The code is the same
+as the December 5 run on the Mac, where both worked.
+
 ## Hosted mode (December 5, 2026)
 
 Run on the operator's Mac with `APP_MODE=hosted`.
@@ -59,7 +81,8 @@ key recovery) was fixed with regression tests.
 
 ## Not yet checked live
 
-- The deployed server with HTTPS and a hosted AI provider.
+- Sending and reply tracking on the deployed server (discovery and AI drafts
+  worked there on December 7).
 - First contact in hosted mode to an own account that does not follow the sender
   (the same DM route worked for C in November).
 - The browser confirmation on "They asked to stop" (server behavior is tested).
@@ -80,4 +103,5 @@ searches, reply tracking and history sources. Fake services prove the rules, not
 live delivery.
 
 The Docker image builds for `linux/amd64` and starts with the login page and
-`/health` working (checked December 4, 2026).
+`/health` working (checked December 4, 2026, and on the Google Cloud server on
+December 7, 2026).
