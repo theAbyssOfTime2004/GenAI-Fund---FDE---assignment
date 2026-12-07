@@ -17,13 +17,17 @@ OpenRouter (`qwen/qwen3.8-flash`).
 | Connect X | Worked after the server's callback URL was added in the X developer portal (before that, X showed "You weren't able to give access to the App") |
 | Find people with AI screening | Worked |
 | AI draft for a discovered person | Written from their public posts and ending with the campaign's closing line; **not sent**, as it was a stranger |
+| Own-account test A to B | Three sends (07:41, 08:05, 08:09 UTC) accepted by X and found in the conversation history |
+| Reply tracking, B uses encrypted X Chat | B's replies could not be read (no Chat keys on the server). **Before the fix** they showed as "Unknown, time unknown", B stayed "Accepted" and every check ended in "Needs attention". **After the fix** each encrypted event from B shows with its time, right after each test message; B shows **"Seen or replied"**; the check completes and loads history back to November (18 events). 9 events without a sender or time are summed up in one line |
 
 Setup notes found on the way (now in DEPLOY.md): swap is needed on 1 GB RAM,
 `newgrp` is missing on Google's Ubuntu image (reconnect SSH instead), and the
 VM must not be stopped, or its IP and the web address change.
 
-Not yet checked on the server: sending and reply tracking. The code is the same
-as the December 5 run on the Mac, where both worked.
+The app cannot tell an encrypted reply from a reaction or a read receipt: X
+encrypts the kind of event too. B's events came within a minute of each test
+message, so they may include read receipts. "Seen or replied" says only what
+is certain; the link opens X Chat to read the content.
 
 ## Hosted mode (December 5, 2026)
 
@@ -81,8 +85,8 @@ key recovery) was fixed with regression tests.
 
 ## Not yet checked live
 
-- Sending and reply tracking on the deployed server (discovery and AI drafts
-  worked there on December 7).
+- A plain text (unencrypted) reply on the deployed server; B's replies were all
+  encrypted.
 - First contact in hosted mode to an own account that does not follow the sender
   (the same DM route worked for C in November).
 - The browser confirmation on "They asked to stop" (server behavior is tested).
@@ -92,14 +96,14 @@ key recovery) was fixed with regression tests.
 ## Automated checks
 
 ```bash
-.venv/bin/python -m unittest discover -s tests   # 219 tests on MaiDang/hosted-revamp
+.venv/bin/python -m unittest discover -s tests   # 225 tests on MaiDang/hosted-revamp
 .venv/bin/python -m unittest test_send_ledger    # 2 tests
 ```
 
 Tests replace X and the AI with fakes. They cover approval and send gates,
 duplicate and unknown-result blocking, opt out and undo, login and lockout, OAuth
 state checks, one X account and private campaigns per app user, AI output validation (sources, search ideas), paging and merging
-searches, reply tracking and history sources. Fake services prove the rules, not
+searches, reply tracking (including encrypted replies in hosted mode) and history sources. Fake services prove the rules, not
 live delivery.
 
 The Docker image builds for `linux/amd64` and starts with the login page and
