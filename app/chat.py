@@ -291,8 +291,8 @@ def decode_page(chat, sdk, response, sender_id, recipient_id, keyless=False):
 
     keyless (hosted mode, no Chat keys): an encrypted event that cannot be read is
     kept as 'Encrypted' with only the sender and time X reports for it, so the app
-    can say that something arrived. Its content and kind (reply or reaction) stay
-    unknown, and it is never treated as readable text.
+    can say that something arrived. Its content and kind (read receipt, reaction or
+    reply) stay unknown, and it is never treated as readable text.
     """
     expected = '-'.join(sorted([sender_id, recipient_id], key=int))
     wires = response.get('data', [])

@@ -113,8 +113,8 @@ def attention_items(db, sender_id=None, campaign_ids=None):
                     'href': '/inbox/' + recipient_id})
                 continue
             if event.event_type == 'Encrypted':
-                replies.append({'title': f'{handle(recipient_id)} may have replied',
-                    'detail': 'X Chat encrypted it, so open X to read it. Replies are never sent automatically.',
+                replies.append({'title': f'{handle(recipient_id)} saw or replied to your message',
+                    'detail': 'X Chat encrypted it, so open X to see whether they replied. Replies are never sent automatically.',
                     'href': '/inbox/' + recipient_id})
                 continue
             replies.append({'title': f'{handle(recipient_id)} replied',

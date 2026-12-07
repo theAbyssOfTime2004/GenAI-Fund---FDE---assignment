@@ -138,7 +138,9 @@ def tracking_status(db, sender_id, recipient_id):
     def after_send(events):
         return baseline is not None and any(event.occurred_at and baseline < as_utc(event.occurred_at)
             <= utcnow() + timedelta(minutes=5) for event in events)
-    # Hosted mode cannot read encrypted X Chat events: only who sent one and when.
+    # Hosted mode cannot read encrypted X Chat events, only who sent one and when.
+    # One from the recipient after our message means they saw it (read receipt,
+    # reaction or reply); which one is unknown.
     encrypted = db.scalars(select(ChatEvent).where(ChatEvent.sender_id == sender_id,
         ChatEvent.recipient_id == recipient_id, ChatEvent.api_authenticated.is_(True),
         ChatEvent.event_type == 'Encrypted', ChatEvent.author_id == recipient_id)).all()
@@ -146,7 +148,7 @@ def tracking_status(db, sender_id, recipient_id):
     if replied:
         status = 'replied'
     elif after_send(encrypted):
-        status = 'possible_reply'
+        status = 'seen_or_replied'
     elif incoming and not attempt:
         status = 'incoming_verified'
     elif attempt:

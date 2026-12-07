@@ -264,17 +264,17 @@ class InboxTests(unittest.TestCase):
         self.permission()
         self.send()
 
-    def test_encrypted_event_after_send_is_a_possible_reply(self):
+    def test_encrypted_event_after_send_means_seen_or_replied(self):
         self.sent()
         self.responses = {None: page([self.encrypted('enc-1', at=utcnow() + timedelta(seconds=1))])}
         self.sync()
-        self.assertEqual(self.tracking()['status'], 'possible_reply')
+        self.assertEqual(self.tracking()['status'], 'seen_or_replied')
         self.assertEqual(self.record()[1].status, 'complete')
         text = self.client.get('/inbox/123').text
-        self.assertIn('X Chat encrypted it', text)
+        self.assertIn('opened this conversation after your message', text)
         self.assertIn('end-to-end encrypted in X Chat', text)
         self.assertIn('Track reply<span class="sr-only"> (done)', self.client.get(self.url).text)
-        self.assertIn('may have replied', self.client.get('/').text)
+        self.assertIn('saw or replied to your message', self.client.get('/').text)
 
     def test_encrypted_event_before_send_or_from_sender_does_not_count(self):
         self.sent()
