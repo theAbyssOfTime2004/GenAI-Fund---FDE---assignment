@@ -27,13 +27,16 @@
   <p class="help">If they ask you to stop, record “They asked not to be contacted” on the message page. The app never sends follow ups by itself.</p></section>
 </div>
 <section class="panel"><h2>Messages</h2>
-{% for event in events|reverse %}
+{# Hosted mode: events X gives no sender or time for (key changes, receipts) are summed up, not listed. #}
+{% set undescribed = events|selectattr('event_type', 'equalto', 'Unavailable')|rejectattr('occurred_at')|list if direct_mode else [] %}
+{% for event in events|reverse if event not in undescribed %}
   {% set mine = event.author_id == chat.sender_id %}
   <div class="message {{ 'mine' if mine else 'theirs' }}">
     <div class="meta">{{ 'You' if mine else ('@' ~ candidate.username if event.author_id == candidate.id else 'Unknown') }} · {{ event.occurred_at.strftime('%d %b %Y %H:%M') ~ ' UTC' if event.occurred_at else 'time unknown' }} · {{ 'signature verified' if event.verified else ('end-to-end encrypted in X Chat' if event.event_type == 'Encrypted' else ('API-authenticated plaintext; not end-to-end encrypted' if event.api_authenticated else 'not verified')) }}</div>
     {% if (event.verified or event.api_authenticated) and event.event_type == 'Message' %}<div style="white-space:pre-wrap">{{ event.body }}</div>{% elif event.event_type == 'Encrypted' %}<div class="help">Encrypted: seen, reaction or message. <a href="https://x.com/i/chat" target="_blank" rel="noopener">Read it on X</a>.</div>{% else %}<div class="help">{{ event.event_type }} (no text shown)</div>{% endif %}
   </div>
 {% else %}<p class="muted">No messages stored yet. Click “Check for replies”.</p>{% endfor %}
+{% if undescribed %}<p class="help">{{ undescribed|length }} other encrypted event{{ 's' if undescribed|length != 1 }} without a sender or time from X (for example key changes) are not shown. <a href="https://x.com/i/chat" target="_blank" rel="noopener">Open X Chat</a> for the full conversation.</p>{% endif %}
 </section>
 </div>
 {% endif %}{% endblock %}

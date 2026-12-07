@@ -147,7 +147,7 @@ class KeylessEncryptedTests(unittest.TestCase):
                 result = self.decode([wire])
                 self.assertNotEqual(result['events'][0]['event_type'], 'Encrypted')
                 self.assertEqual(result['events'][0]['author_id'], '')
-                self.assertEqual(result['failures'], 1)
+                self.assertEqual(result['failures'], 0)  # expected without keys; the scan goes on
 
     def test_only_keyless_mode_and_encrypted_events_use_metadata(self):
         local = self.decode([self.wire()], keyless=False)

@@ -372,7 +372,9 @@ def decode_page(chat, sdk, response, sender_id, recipient_id, keyless=False):
         text = content.get('text', '') if is_text and verified else ''
         if not isinstance(text, str) or len(text) > 10000:
             text, verified = '', False
-        if not event or (kind == 'Message' and not verified):
+        # Without keys (hosted mode) an unreadable event is expected, not an error:
+        # it is kept as unavailable and the scan moves on to older history.
+        if not keyless and (not event or (kind == 'Message' and not verified)):
             failures += 1
         event_type = 'Message' if is_text else (f'Message:{content.get("content_type", "Unknown")}'
             if kind == 'Message' and isinstance(content, dict) else kind)
