@@ -9,6 +9,7 @@
 <section class="panel"><h2>Tracking: {{ tracking.status|label }}</h2>
   <p class="help">“Replied” means a real text message from @{{ candidate.username }} arrived after your message. Reactions and your own messages don't count.</p>
   {% if tracking.outbound_observed %}<p class="notice ok">Your message was found in the conversation history.</p>{% endif %}
+  {% if tracking.status == 'possible_reply' %}<p class="notice warn" role="status"><strong>@{{ candidate.username }} sent something after your message.</strong> X Chat encrypted it, so this app can't read it or tell a reply from a reaction. <a href="https://x.com/i/chat" target="_blank" rel="noopener">Open X Chat</a> to read it.</p>{% endif %}
   <form method="post" action="/inbox/{{ candidate.id }}/sync"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="sender_id" value="{{ chat.sender_id }}">
     {% if approvals.x_reads %}<p class="approved-note">✓ Covered by your session approval for X API reads ({{ approvals.x_reads }} min left).</p>{% else %}<label class="checkbox"><input type="checkbox" name="confirm_sync" value="yes" required {% if direct_mode %}checked{% endif %}><span>OK to read this conversation from X (a few reads) and keep the messages in this app. They are never sent to AI.</span></label>{% endif %}
     <details class="more"{% if not direct_mode %} open{% endif %}><summary>Where to read history from</summary>
@@ -29,8 +30,8 @@
 {% for event in events|reverse %}
   {% set mine = event.author_id == chat.sender_id %}
   <div class="message {{ 'mine' if mine else 'theirs' }}">
-    <div class="meta">{{ 'You' if mine else ('@' ~ candidate.username if event.author_id == candidate.id else 'Unknown') }} · {{ event.occurred_at.strftime('%d %b %Y %H:%M') ~ ' UTC' if event.occurred_at else 'time unknown' }} · {{ 'signature verified' if event.verified else ('API-authenticated plaintext; not end-to-end encrypted' if event.api_authenticated else 'not verified') }}</div>
-    {% if (event.verified or event.api_authenticated) and event.event_type == 'Message' %}<div style="white-space:pre-wrap">{{ event.body }}</div>{% else %}<div class="help">{{ event.event_type }} (no text shown)</div>{% endif %}
+    <div class="meta">{{ 'You' if mine else ('@' ~ candidate.username if event.author_id == candidate.id else 'Unknown') }} · {{ event.occurred_at.strftime('%d %b %Y %H:%M') ~ ' UTC' if event.occurred_at else 'time unknown' }} · {{ 'signature verified' if event.verified else ('end-to-end encrypted in X Chat' if event.event_type == 'Encrypted' else ('API-authenticated plaintext; not end-to-end encrypted' if event.api_authenticated else 'not verified')) }}</div>
+    {% if (event.verified or event.api_authenticated) and event.event_type == 'Message' %}<div style="white-space:pre-wrap">{{ event.body }}</div>{% elif event.event_type == 'Encrypted' %}<div class="help">Encrypted message or reaction. <a href="https://x.com/i/chat" target="_blank" rel="noopener">Read it on X</a>.</div>{% else %}<div class="help">{{ event.event_type }} (no text shown)</div>{% endif %}
   </div>
 {% else %}<p class="muted">No messages stored yet. Click “Check for replies”.</p>{% endfor %}
 </section>

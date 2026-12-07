@@ -92,9 +92,11 @@ def attention_items(db, sender_id=None, campaign_ids=None):
                 'detail': 'No draft was replaced. Generate again or write the message manually.',
                 'href': draft_href(run.campaign_id, run.candidate_id)})
 
-    # 3. Replies waiting for a human answer: the latest verified message came from the recipient.
+    # 3. Replies waiting for a human answer: the latest verified message came from the recipient
+    # (or, in hosted mode, an encrypted event X says the recipient sent).
     latest_message = {}
-    for event in (row for row in account_rows(ChatEvent) if (row.verified or row.api_authenticated) and row.event_type == 'Message'):
+    for event in (row for row in account_rows(ChatEvent) if (row.verified or row.api_authenticated)
+                  and row.event_type in ('Message', 'Encrypted')):
         if event.occurred_at is None:
             continue
         key = (event.sender_id, event.recipient_id)
@@ -108,6 +110,11 @@ def attention_items(db, sender_id=None, campaign_ids=None):
                 # The text itself is never shown here; only a hint to go and read it.
                 blocked.append({'title': f'{handle(recipient_id)} may be asking you to stop',
                     'detail': 'Read their reply. If they want no more messages, click “They asked to stop”.',
+                    'href': '/inbox/' + recipient_id})
+                continue
+            if event.event_type == 'Encrypted':
+                replies.append({'title': f'{handle(recipient_id)} may have replied',
+                    'detail': 'X Chat encrypted it, so open X to read it. Replies are never sent automatically.',
                     'href': '/inbox/' + recipient_id})
                 continue
             replies.append({'title': f'{handle(recipient_id)} replied',

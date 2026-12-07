@@ -102,7 +102,7 @@ class DirectBackend:
         if token is not None:
             params['pagination_token'] = token
         response = self.x.get(f'chat/conversations/{recipient_id}/events', params, {'users.read', 'dm.read'})
-        return decode_page(_NoKeys(), sdk, response, self.sender_id, recipient_id)
+        return decode_page(_NoKeys(), sdk, response, self.sender_id, recipient_id, keyless=True)
 
 
 class _NoKeys:

@@ -11,7 +11,7 @@
 <section class="panel">{% for row in rows %}
   <div class="list-row"><div><a href="/inbox/{{ row.candidate.id }}"><strong>@{{ row.candidate.username }}</strong></a> <span class="help">{{ row.candidate.name }}</span><br>
   <span class="help">Last checked: {{ (row.conversation.sync_status if row.conversation else 'never')|label }} · Contact: {{ (row.permission.status if row.permission else 'unknown')|label }}</span></div>
-  <span class="tag {{ 'good' if row.tracking.status == 'replied' else ('pending' if row.tracking.status in ['awaiting_reply', 'sent'] else 'grey') }}">{{ row.tracking.status|label }}</span></div>
+  <span class="tag {{ 'good' if row.tracking.status in ['replied', 'possible_reply'] else ('pending' if row.tracking.status in ['awaiting_reply', 'sent'] else 'grey') }}">{{ row.tracking.status|label }}</span></div>
 {% else %}<p class="muted">Nobody yet. Find people in a campaign first.</p>{% endfor %}</section>
 <p class="help">Shows up to 100 people found by this app, not your whole X inbox. Private messages are never sent to AI.</p>
 {% endif %}

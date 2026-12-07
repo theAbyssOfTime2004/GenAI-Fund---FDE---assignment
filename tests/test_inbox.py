@@ -253,3 +253,39 @@ class InboxTests(unittest.TestCase):
         with self.app.state.sessions() as db:
             self.assertEqual(db.get(ContactPermission, ('999', '123')).status, 'consented')
         self.assertEqual(self.backend.posts, 0)
+
+    # Hosted mode: an encrypted X Chat event from the recipient after the send.
+    def encrypted(self, event_id, author='123', at=None):
+        return {'id': event_id, 'event_type': 'Encrypted', 'author_id': author, 'verified': False,
+                'api_authenticated': True, 'body': '', 'occurred_at': at, 'message_id': ''}
+
+    def sent(self):
+        self.unlock()
+        self.permission()
+        self.send()
+
+    def test_encrypted_event_after_send_is_a_possible_reply(self):
+        self.sent()
+        self.responses = {None: page([self.encrypted('enc-1', at=utcnow() + timedelta(seconds=1))])}
+        self.sync()
+        self.assertEqual(self.tracking()['status'], 'possible_reply')
+        self.assertEqual(self.record()[1].status, 'complete')
+        text = self.client.get('/inbox/123').text
+        self.assertIn('X Chat encrypted it', text)
+        self.assertIn('end-to-end encrypted in X Chat', text)
+        self.assertIn('Track reply<span class="sr-only"> (done)', self.client.get(self.url).text)
+        self.assertIn('may have replied', self.client.get('/').text)
+
+    def test_encrypted_event_before_send_or_from_sender_does_not_count(self):
+        self.sent()
+        self.responses = {None: page([self.encrypted('old', at=utcnow() - timedelta(days=1)),
+                                      self.encrypted('mine', author='999', at=utcnow() + timedelta(seconds=1))])}
+        self.sync()
+        self.assertEqual(self.tracking()['status'], 'accepted')
+
+    def test_readable_reply_wins_over_encrypted_event(self):
+        self.sent()
+        self.responses = {None: page([self.encrypted('enc', at=utcnow() + timedelta(seconds=1)),
+                                      event('text', at=utcnow() + timedelta(seconds=2))])}
+        self.sync()
+        self.assertEqual(self.tracking()['status'], 'replied')

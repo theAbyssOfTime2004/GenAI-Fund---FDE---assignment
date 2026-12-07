@@ -10,6 +10,7 @@ slow work (X, AI) runs in a worker thread, and every external call has a fixed l
 | Who can open it | Users with an app login | Anyone on the computer (loopback only) |
 | Connect X | **Connect X** button (OAuth 2.0 + PKCE), one X account per app user | `x_probe.py connect` command, one X account |
 | Sending | X Direct Messages API, plain DM | Encrypted X Chat; needs the sender's passcode |
+| Reading replies | Plain text replies; an encrypted X Chat reply shows as "possible reply" (sender and time only, read it on X) | Decrypts X Chat replies with the passcode |
 | Backend class | `app/direct.py` `DirectBackend` | `app/chat.py` `XChatBackend` |
 
 Both modes share the same campaign, approval and duplicate guards.
@@ -100,3 +101,6 @@ Private messages are stored locally and never sent to AI.
   multi-team separation of data.
 - Encrypted first contact to a new recipient was denied by X in testing; hosted
   mode does not use it.
+- Hosted mode has no Chat keys, so it cannot read replies sent in encrypted X
+  Chat. It records who sent them and when, marks the person "Possible reply",
+  and links to X to read them; it cannot tell a reply from a reaction.

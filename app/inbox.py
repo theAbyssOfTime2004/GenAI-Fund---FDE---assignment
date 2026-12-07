@@ -135,10 +135,18 @@ def tracking_status(db, sender_id, recipient_id):
                      and event.message_id == attempt.message_id), None)
     baseline = as_utc(outbound.occurred_at) if outbound and outbound.occurred_at else (
         as_utc(attempt.created_at) if attempt and attempt.status == 'accepted' else None)
-    replied = baseline is not None and any(event.occurred_at and baseline < as_utc(event.occurred_at)
-        <= utcnow() + timedelta(minutes=5) for event in incoming)
+    def after_send(events):
+        return baseline is not None and any(event.occurred_at and baseline < as_utc(event.occurred_at)
+            <= utcnow() + timedelta(minutes=5) for event in events)
+    # Hosted mode cannot read encrypted X Chat events: only who sent one and when.
+    encrypted = db.scalars(select(ChatEvent).where(ChatEvent.sender_id == sender_id,
+        ChatEvent.recipient_id == recipient_id, ChatEvent.api_authenticated.is_(True),
+        ChatEvent.event_type == 'Encrypted', ChatEvent.author_id == recipient_id)).all()
+    replied = after_send(incoming)
     if replied:
         status = 'replied'
+    elif after_send(encrypted):
+        status = 'possible_reply'
     elif incoming and not attempt:
         status = 'incoming_verified'
     elif attempt:
@@ -146,4 +154,4 @@ def tracking_status(db, sender_id, recipient_id):
     else:
         status = 'not_sent'
     return {'status': status, 'outbound_observed': outbound is not None,
-            'incoming_count': len(incoming), 'attempt': attempt}
+            'incoming_count': len(incoming), 'encrypted_count': len(encrypted), 'attempt': attempt}

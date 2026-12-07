@@ -114,3 +114,44 @@ class DecodePageTests(unittest.TestCase):
         self.assertEqual(requests[0][1]['pagination_token'], 'cursor')
         self.assertEqual(requests[0][1]['max_results'], 10)
         self.assertEqual(requests[0][2], {'users.read', 'dm.read'})
+
+
+class KeylessEncryptedTests(unittest.TestCase):
+    """Hosted mode has no Chat keys: encrypted events keep only who sent them and when."""
+    def decode(self, wires, keyless=True):
+        chat = SimpleNamespace(decrypt_events=lambda raw: {'events': [], 'errors': {}})
+        sdk = SimpleNamespace(DecryptEventsParams=lambda raw: raw)
+        return decode_page(chat, sdk, {'data': wires, 'meta': {}}, '999', '123', keyless=keyless)
+
+    def wire(self, sender='123', created='2026-12-07T07:45:00Z', key_version='1'):
+        wire = {'id': 'e1', 'encoded_event': 'ciphertext', 'sender_id': sender, 'conversation_id': '123-999'}
+        if created:
+            wire['created_at'] = created
+        if key_version:
+            wire['conversation_key_version'] = key_version
+        return wire
+
+    def test_encrypted_event_keeps_sender_and_time_but_no_text(self):
+        result = self.decode([self.wire()])
+        event = result['events'][0]
+        self.assertEqual(event['event_type'], 'Encrypted')
+        self.assertEqual(event['author_id'], '123')
+        self.assertEqual(event['occurred_at'], datetime(2026, 12, 7, 7, 45, tzinfo=timezone.utc))
+        self.assertEqual((event['body'], event['message_id'], event['verified']), ('', '', False))
+        self.assertTrue(event['api_authenticated'])
+        self.assertEqual(result['failures'], 0)
+
+    def test_without_sender_or_time_it_stays_unknown(self):
+        for wire in (self.wire(sender=None), self.wire(created=None)):
+            with self.subTest(wire=wire):
+                result = self.decode([wire])
+                self.assertNotEqual(result['events'][0]['event_type'], 'Encrypted')
+                self.assertEqual(result['events'][0]['author_id'], '')
+                self.assertEqual(result['failures'], 1)
+
+    def test_only_keyless_mode_and_encrypted_events_use_metadata(self):
+        local = self.decode([self.wire()], keyless=False)
+        self.assertEqual((local['events'][0]['event_type'], local['events'][0]['author_id']), ('Unavailable', ''))
+        self.assertEqual(local['failures'], 1)
+        plain = self.decode([self.wire(key_version=None)])
+        self.assertNotEqual(plain['events'][0]['event_type'], 'Encrypted')

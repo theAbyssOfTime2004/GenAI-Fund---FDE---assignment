@@ -3,7 +3,7 @@
 {% set own_attempts = (sender_attempts|selectattr('draft_id', 'equalto', draft.id)|list if draft else []) if campaign.is_controlled_test else sender_attempts %}
 {% set sent = own_attempts|selectattr('status', 'equalto', 'accepted')|list %}
 {% set send_unknown = sender_attempts|selectattr('status', 'equalto', 'unknown')|list %}
-{% set replied = tracking and tracking.status == 'replied' and tracking.attempt and tracking.attempt.message_id in (own_attempts|map(attribute='message_id')|list) %}
+{% set replied = tracking and tracking.status in ['replied', 'possible_reply'] and tracking.attempt and tracking.attempt.message_id in (own_attempts|map(attribute='message_id')|list) %}
 {% set steps = [
   {'label': 'Shortlist', 'done': link.review_state == 'shortlisted', 'href': '/campaigns/' ~ campaign.id ~ '?state=unreviewed',
    'hint': 'Choose Contact for this person on the campaign page.'},

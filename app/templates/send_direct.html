@@ -76,8 +76,8 @@
     {% endif %}
   </div>
 
-  <div class="stepbox {{ 'done' if tracking and tracking.status == 'replied' else '' }}"><h3><span class="stepnum">{{ '✓' if tracking and tracking.status == 'replied' else '4' }}</span> Replies</h3>
-    <p class="help">{% if tracking and tracking.status == 'replied' %}They replied. {% endif %}<a href="/inbox/{{ candidate.id }}">Open the conversation</a> and click Check for replies.</p></div>
+  <div class="stepbox {{ 'done' if tracking and tracking.status in ['replied', 'possible_reply'] else '' }}"><h3><span class="stepnum">{{ '✓' if tracking and tracking.status in ['replied', 'possible_reply'] else '4' }}</span> Replies</h3>
+    <p class="help">{% if tracking and tracking.status == 'replied' %}They replied. {% elif tracking and tracking.status == 'possible_reply' %}They sent something in encrypted X Chat; read it on X. {% endif %}<a href="/inbox/{{ candidate.id }}">Open the conversation</a> and click Check for replies.</p></div>
 
   {% if attempts or permission_history %}<details><summary>Send and contact history</summary>
     {% for attempt in attempts %}<p class="notice {% if attempt.status == 'unknown' %}error{% endif %}"><strong>{{ attempt.status|label }}{% if attempt.is_controlled_test %} · test{% endif %}</strong><br>{{ attempt.summary }}</p>{% endfor %}

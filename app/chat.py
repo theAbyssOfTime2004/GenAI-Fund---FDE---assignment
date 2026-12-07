@@ -286,8 +286,14 @@ def decode_dm_page(response,sender_id,recipient_id):
     return {'events':records,'next_token':token,'failures':failures}
 
 
-def decode_page(chat, sdk, response, sender_id, recipient_id):
-    """Bind decrypted data to its original wire event, never to array position."""
+def decode_page(chat, sdk, response, sender_id, recipient_id, keyless=False):
+    """Bind decrypted data to its original wire event, never to array position.
+
+    keyless (hosted mode, no Chat keys): an encrypted event that cannot be read is
+    kept as 'Encrypted' with only the sender and time X reports for it, so the app
+    can say that something arrived. Its content and kind (reply or reaction) stay
+    unknown, and it is never treated as readable text.
+    """
     expected = '-'.join(sorted([sender_id, recipient_id], key=int))
     wires = response.get('data', [])
     meta = response.get('meta', {})
@@ -346,6 +352,14 @@ def decode_page(chat, sdk, response, sender_id, recipient_id):
             matches = [item['event'] for item in result.get('events', []) if isinstance(item.get('event'), dict)
                        and item['event'].get('sequence_id') == wire['id']]
             event = matches[0] if len(matches) == 1 else {}
+        if (keyless and not event and wire.get('conversation_key_version')
+                and wire.get('sender_id') in (sender_id, recipient_id)):
+            moment = event_time({}, wire)
+            if moment is not None:
+                records.append({'id': wire['id'], 'event_type': 'Encrypted', 'author_id': wire['sender_id'],
+                    'message_id': '', 'verified': False, 'api_authenticated': True, 'body': '',
+                    'occurred_at': moment})
+                continue
         author = event.get('sender_id', '')
         conversation = event.get('conversation_id', '')
         verified = (event.get('verified') is True and isinstance(conversation, str)
