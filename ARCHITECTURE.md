@@ -96,6 +96,10 @@ Private messages are stored locally and never sent to AI.
 ## Known limits
 
 - X search matches exact words from the last 7 days only.
+- X search cannot filter by where people live. When the campaign's "Who" names a
+  place, the AI judges each person's free-text X profile location (plus first-person
+  bio or post statements) as in region, outside or unclear, and lists people in the
+  region first. Many profiles have no usable location; those stay "unclear".
 - One app process; operation locks are in memory.
 - No automatic follow ups, no automatic opt-out handling (only a hint), no
   multi-team separation of data.

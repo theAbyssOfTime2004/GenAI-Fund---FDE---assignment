@@ -10,16 +10,19 @@ import httpx
 from sqlalchemy import select
 
 from app.config import ROOT, Settings, load_settings
-from app.llm import LLMClient, LLMConnectionError, LLMError, validate_screen_result
+from app.llm import LLMClient, LLMConnectionError, LLMError, validate_screen_profile, validate_screen_result
 from app.main import create_app
 from app.models import CampaignCandidate, DiscoveryRun, Evidence
 
 
-def screen_json(assessment='work_signals', reason_code='concrete_project_work'):
+def screen_json(assessment='work_signals', reason_code='concrete_project_work', location_fit=None):
+    reply = {'assessment': assessment, 'reason_code': reason_code}
+    if location_fit:
+        reply['location_fit'] = location_fit
     return {
         'choices': [{
             'finish_reason': 'stop',
-            'message': {'content': json.dumps({'assessment': assessment, 'reason_code': reason_code})},
+            'message': {'content': json.dumps(reply)},
         }]
     }
 
@@ -77,7 +80,7 @@ class LLMScreeningUnitTests(unittest.TestCase):
             self.assertNotIn('max_completion_tokens', body)  # local servers read max_tokens
             self.assertEqual(body['response_format']['type'], 'json_schema')
             schema = body['response_format']['json_schema']['schema']
-            self.assertEqual(set(schema['required']), {'assessment', 'reason_code'})
+            self.assertEqual(set(schema['required']), {'assessment', 'reason_code', 'location_fit'})
             self.assertIn('work_signals', schema['properties']['assessment']['enum'])
             user_payload = json.loads(body['messages'][1]['content'])
             self.assertEqual(user_payload['audience'], 'Embodied AI founders')
@@ -89,6 +92,26 @@ class LLMScreeningUnitTests(unittest.TestCase):
         self.assertEqual(assessment, 'Work signals')
         self.assertIn('concrete technical or project work', reason)
         self.assertEqual(len(calls), 1)
+
+    def test_screen_profile_sends_profile_location_and_returns_location_fit(self):
+        def handler(request):
+            body = json.loads(request.content)
+            user_payload = json.loads(body['messages'][1]['content'])
+            self.assertEqual(user_payload['profile_location'], 'Hanoi, Vietnam')
+            self.assertIn('Southeast Asia', user_payload['audience'])
+            return httpx.Response(200, json=screen_json('work_signals', 'concrete_project_work', 'in_region'))
+        result = LLMClient(self.settings, httpx.MockTransport(handler)).screen_profile(
+            'Robotics co-founder', [{'text': 'We built a gripper.'}],
+            campaign_audience='Robotics founders in Southeast Asia', location='Hanoi, Vietnam')
+        self.assertEqual((result[0], result[2]), ('Work signals', 'in_region'))
+
+    def test_location_fit_must_be_known_and_defaults_to_unknown(self):
+        base = {'assessment': 'work_signals', 'reason_code': 'concrete_project_work'}
+        self.assertEqual(validate_screen_profile(base)[2], 'unknown')
+        for fit in ('in_region', 'outside_region', 'unknown', 'not_applicable'):
+            self.assertEqual(validate_screen_profile(dict(base, location_fit=fit))[2], fit)
+        with self.assertRaises(LLMError):
+            validate_screen_profile(dict(base, location_fit='Vietnam'))
 
     def test_validate_screen_rejects_mismatched_or_free_text_output(self):
         self.assertEqual(validate_screen_result({'assessment': 'check_account_type', 'reason_code': 'publisher_or_promo_account'})[0],
@@ -295,3 +318,46 @@ class DiscoveryScreeningWebTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class LocatedX(MultiCandidateX):
+    """Same people, with X profile locations."""
+    def discover(self, source_type, source_value):
+        users, posts = super().discover(source_type, source_value)
+        places = {'101': 'San Francisco, CA', '102': '', '103': 'Hanoi 🇻🇳'}
+        return [dict(user, location=places[user['id']]) for user in users], posts
+
+
+class LocationScreeningWebTests(unittest.TestCase):
+    setUp = DiscoveryScreeningWebTests.setUp
+    tearDown = DiscoveryScreeningWebTests.tearDown
+    _token = DiscoveryScreeningWebTests._token
+    _create_and_discover = DiscoveryScreeningWebTests._create_and_discover
+
+    def test_profile_location_is_saved_judged_and_in_region_people_come_first(self):
+        settings = replace(self.base_settings, llm_api_key='local', llm_model='test-model',
+                           llm_base_url='http://127.0.0.1:8080/v1')
+        seen = []
+
+        def handler(request):
+            payload = json.loads(json.loads(request.content)['messages'][1]['content'])
+            seen.append(payload['profile_location'])
+            fit = {'Hanoi 🇻🇳': 'in_region', 'San Francisco, CA': 'outside_region'}.get(payload['profile_location'], 'unknown')
+            return httpx.Response(200, json=screen_json('work_signals', 'concrete_project_work', fit))
+
+        app = create_app(settings, x_client=LocatedX(), llm_client=LLMClient(settings, httpx.MockTransport(handler)))
+        with TestClient(app) as client:
+            path, _ = self._create_and_discover(client)
+            self.assertEqual(sorted(seen), sorted(['San Francisco, CA', '', 'Hanoi 🇻🇳']))
+            with app.state.sessions() as db:
+                links = {row.candidate_id: row for row in db.scalars(select(CampaignCandidate)).all()}
+                self.assertEqual({key: link.location_fit for key, link in links.items()},
+                                 {'101': 'outside_region', '102': 'unknown', '103': 'in_region'})
+                self.assertEqual(links['103'].candidate.location, 'Hanoi 🇻🇳')
+            page = client.get(path).text
+            self.assertIn('In region', page)
+            self.assertIn('Outside region', page)
+            self.assertIn('No location on profile', page)
+            # In region first, unclear next, outside last.
+            self.assertLess(page.index('@quiet_user on X'), page.index('@ai_news_daily on X'))
+            self.assertLess(page.index('@ai_news_daily on X'), page.index('@robo_founder on X'))

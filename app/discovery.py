@@ -40,6 +40,7 @@ def save_results(db, campaign_id, users, posts):
         candidate.username = user.get('username', '')
         candidate.name = user.get('name', '')
         candidate.bio = user.get('description', '')
+        candidate.location = str(user.get('location') or '').strip()[:200]
         candidate.updated_at = utcnow()
         db.flush()
         link = db.get(CampaignCandidate, (campaign_id, user_id))
@@ -67,6 +68,7 @@ def save_results(db, campaign_id, users, posts):
         discovered.append({
             'candidate_id': user_id,
             'bio': candidate.bio,
+            'location': candidate.location or '',
             'posts': [{'text': post.text} for post in all_posts],
         })
     return discovered
@@ -106,9 +108,15 @@ def screen_discovered(llm_client, campaign_audience, discovered):
             failed_ids.add(candidate_id)
             continue
         try:
-            assessments[candidate_id] = llm_client.screen(
-                item['bio'], item['posts'], campaign_audience=campaign_audience
-            )
+            if hasattr(llm_client, 'screen_profile'):
+                # (assessment, reason, location_fit)
+                assessments[candidate_id] = llm_client.screen_profile(
+                    item['bio'], item['posts'], campaign_audience=campaign_audience,
+                    location=item.get('location', ''))
+            else:
+                assessments[candidate_id] = llm_client.screen(
+                    item['bio'], item['posts'], campaign_audience=campaign_audience
+                )
             screened += 1
         except LLMConnectionError:
             connection_broken = True
@@ -153,6 +161,7 @@ def load_campaign_candidates(db, campaign_id):
         items.append({
             'candidate_id': link.candidate_id,
             'bio': candidate.bio,
+            'location': candidate.location or '',
             'posts': [{'text': post.text} for post in all_posts],
         })
     return items
@@ -160,13 +169,16 @@ def load_campaign_candidates(db, campaign_id):
 
 def apply_screening(db, campaign_id, assessments, keep_ids=()):
     """Store labels. keep_ids failed this time: an earlier AI result for them is kept."""
-    for candidate_id, (assessment, reason) in assessments.items():
+    for candidate_id, result in assessments.items():
+        assessment, reason = result[0], result[1]
         link = db.get(CampaignCandidate, (campaign_id, candidate_id))
         if link is not None and candidate_id in keep_ids and link.reason.startswith('AI screen:'):
             continue
         if link is not None:
             link.assessment = assessment
             link.reason = reason
+            # Only an AI answer changes the location judgment; a failed screen keeps none.
+            link.location_fit = result[2] if len(result) > 2 else None
     db.flush()
 
 

@@ -13,7 +13,7 @@
 
 <label for="segment">2. Who do you want to reach?</label>
 <textarea id="segment" name="segment" required maxlength="1500" placeholder="Founders and researchers building robotics or embodied AI, ideally in Southeast Asia.">{{ values.get('segment', '') }}</textarea>
-<p class="help">The AI uses this to sort the people it finds. Be specific.</p>
+<p class="help">The AI uses this to sort the people it finds. Be specific. If you name a place or region, it also checks where each person is (from their X profile) and lists people there first.</p>
 
 <label for="goal">3. What do you want from them? <span class="muted">(optional)</span></label>
 <textarea id="goal" name="goal" maxlength="500" placeholder="Invite them to apply for Agentic AI Build Week in January.">{{ values.get('goal', '') }}</textarea>

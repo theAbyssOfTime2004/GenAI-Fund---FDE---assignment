@@ -56,6 +56,7 @@ class Candidate(Base):
     username: Mapped[str] = mapped_column(String(30))
     name: Mapped[str] = mapped_column(String(200))
     bio: Mapped[str] = mapped_column(Text, default='')
+    location: Mapped[str] = mapped_column(String(200), default='')  # free text from the X profile
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -66,6 +67,9 @@ class CampaignCandidate(Base):
     candidate_id: Mapped[str] = mapped_column(ForeignKey('candidates.id'), primary_key=True)
     assessment: Mapped[str] = mapped_column(String(40))
     reason: Mapped[str] = mapped_column(Text)
+    # AI judgment of the X profile location against a place named in the campaign audience:
+    # in_region, outside_region, unknown or not_applicable (None: not judged yet).
+    location_fit: Mapped[str | None] = mapped_column(String(20), nullable=True)
     review_state: Mapped[str] = mapped_column(String(20), default='unreviewed')
     candidate: Mapped[Candidate] = relationship()
 

@@ -68,10 +68,12 @@ def safe_next(value):
 
 REVIEW_ORDER = {'shortlisted': 0, 'unreviewed': 1, 'dismissed': 2}
 SIGNAL_ORDER = {'Work signals': 0}
+# People the AI places inside the campaign's region come first, outside it last.
+LOCATION_ORDER = {'in_region': 0, 'outside_region': 2}
 
 
 def sort_candidates(rows):
-    """Order campaign rows in place: review state, then screening signal, newest evidence, name.
+    """Order campaign rows in place: review state, location, screening signal, newest evidence, name.
 
     Before anyone is shortlisted every row is unreviewed, so the list is effectively
     ranked by signal. Rows need 'link', 'candidate' and 'evidence' (newest post first).
@@ -86,6 +88,7 @@ def sort_candidates(rows):
     rows.sort(key=name)
     rows.sort(key=newest, reverse=True)
     rows.sort(key=lambda row: (REVIEW_ORDER.get(row['link'].review_state, 1),
+                               LOCATION_ORDER.get(getattr(row['link'], 'location_fit', None), 1),
                                SIGNAL_ORDER.get(row['link'].assessment, 1)))
     return rows
 

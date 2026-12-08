@@ -241,7 +241,7 @@ class XClient:
         if source_type == 'topic':
             params = {'query': source_value, 'max_results': 10, 'sort_order': 'relevancy',
                       'expansions': 'author_id', 'tweet.fields': 'created_at,author_id',
-                      'user.fields': 'description'}
+                      'user.fields': 'description,location'}
             if next_token:
                 params['next_token'] = next_token
             response = self.get('tweets/search/recent', params)
@@ -249,7 +249,7 @@ class XClient:
             token = token if isinstance(token, str) and 0 < len(token) <= 512 else None
             return response.get('includes', {}).get('users', []), response.get('data', []), token
         handles = source_value.split()
-        response = self.get('users/by', {'usernames': ','.join(handles), 'user.fields': 'description'})
+        response = self.get('users/by', {'usernames': ','.join(handles), 'user.fields': 'description,location'})
         users = response.get('data', [])
         posts = []
         for user in users:
@@ -259,4 +259,4 @@ class XClient:
         return users, posts, None
 
     def lookup_test_account(self, handle):
-        return self.get('users/by/username/' + handle, {'user.fields': 'description'}, {'users.read'}).get('data', {})
+        return self.get('users/by/username/' + handle, {'user.fields': 'description,location'}, {'users.read'}).get('data', {})

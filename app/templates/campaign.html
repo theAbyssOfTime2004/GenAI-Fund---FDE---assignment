@@ -100,7 +100,9 @@
 {% for row in visible %}
 <article class="person state-{{ row.link.review_state }}">
   <div class="person-head">
-    <div><p class="person-name">{{ row.candidate.name or row.candidate.username }}</p><a class="help" href="https://x.com/{{ row.candidate.username }}" target="_blank" rel="noopener noreferrer">@{{ row.candidate.username }} on X ↗</a></div>
+    <div><p class="person-name">{{ row.candidate.name or row.candidate.username }}</p><a class="help" href="https://x.com/{{ row.candidate.username }}" target="_blank" rel="noopener noreferrer">@{{ row.candidate.username }} on X ↗</a>
+      {% set fit = row.link.location_fit %}
+      {% if row.candidate.location or fit in ['in_region', 'outside_region', 'unknown'] %}<p class="help" style="margin:4px 0 0">📍 {{ row.candidate.location or 'No location on profile' }}{% if fit == 'in_region' %} <span class="tag good">In region</span>{% elif fit == 'outside_region' %} <span class="tag grey">Outside region</span>{% elif fit == 'unknown' %} <span class="tag grey">Location unclear</span>{% endif %}</p>{% endif %}</div>
     <div style="text-align:right">
       {% set ai_off = row.link.reason.startswith('AI provider was unreachable') or row.link.reason.startswith('AI screening could not') or row.link.reason.startswith('AI screening is not configured') or row.link.reason.startswith('AI screening was not approved') %}
       <span class="tag {% if row.link.assessment == 'Work signals' %}good{% elif row.link.assessment == 'Check account type' %}pending{% else %}grey{% endif %}">{{ 'Not sorted by AI' if ai_off else row.link.assessment }}</span>
